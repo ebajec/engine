@@ -91,6 +91,8 @@ namespace editor
 		uint32_t w = 500,
 		uint32_t h = 500
 	);
+	// Closes the viewer at the start of the next begin_frame(); it is no longer
+	// rendered by the editor from this call on. Null is ignored.
 	void close_image_viewer(std::shared_ptr<ImageViewer> viewer);
 } // namespace editor
 

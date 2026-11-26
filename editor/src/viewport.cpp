@@ -31,7 +31,7 @@ Viewport::Viewport(
 
 	m_pos = glm::ivec2(x,y);
 	m_size = glm::ivec2(w,h);
-	m_name = name ? name : std::format("Viewport2{}", m_id);
+	m_name = name ? name : std::format("Viewport{}", m_id);
 }
 
 Viewport::~Viewport()
@@ -139,6 +139,8 @@ ev2::Result Viewport::update(int *p_flags)
 
 	bool open = true;
 
+	ImGui::PushID(m_id);
+
 	if (ImGui::Begin(m_name.c_str(), m_closable ? &open : nullptr, ImGuiWindowFlags_MenuBar)) {
 		if (ImGui::BeginMenuBar()) {
 			float button_w = ImGui::GetFrameHeight();
@@ -202,6 +204,7 @@ ev2::Result Viewport::update(int *p_flags)
 		}
 	}
 	ImGui::End();
+	ImGui::PopID();
 
 	// Update the view after the ui has processed. Note that render target size
 	// is updated on the frame after.

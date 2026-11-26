@@ -18,7 +18,8 @@
 #include <csignal>
 #include <atomic>
 #include <memory>
-#include <unordered_set>
+#include <unordered_map>
+#include <vector>
 
 #if defined (__linux__) || defined(__APPLE__)
 // posix
@@ -53,9 +54,9 @@ struct EditorState {
 		ev2::ImageID, 
 		std::weak_ptr<ImageViewer>
 	> inspector_image_viewers;
-	std::unordered_set<std::shared_ptr<ImageViewer>> image_viewers;
 
-	std::vector<std::shared_ptr<ImageViewer>> to_close_viewers;
+	std::vector<std::shared_ptr<ImageViewer>> image_viewers;
+	std::vector<std::weak_ptr<ImageViewer>> to_close_viewers;
 
 	ev2::PassID gui_pass;
 
@@ -231,25 +232,63 @@ void image_viewer_open_callback(void *usr, ev2::ImageID image)
 	if (it != g.inspector_image_viewers.end())
 		return;
 
-	std::shared_ptr<ImageViewer> viewer = open_image_viewer(image, nullptr, nullptr);
-
-	g.inspector_image_viewers[image] = viewer;
+	if (std::shared_ptr<ImageViewer> viewer = open_image_viewer(image, nullptr, nullptr))
+		g.inspector_image_viewers[image] = viewer;
 }
 void image_viewer_close_callback(void *usr, ev2::ImageID image)
 {
-	EditorState *app = static_cast<EditorState*>(usr);
-
 	auto it = g.inspector_image_viewers.find(image);
 
 	if (it == g.inspector_image_viewers.end())
 		return;
 
-	if (std::shared_ptr<ImageViewer> viewer = it->second.lock()) {
-		log_info("Closed %s", viewer->get_name());
-		g.image_viewers.erase(viewer);
-	}
-
+	std::weak_ptr<ImageViewer> weak = it->second;
 	g.inspector_image_viewers.erase(it);
+
+	if (std::shared_ptr<ImageViewer> viewer = weak.lock()) {
+		log_info("Closed %s", viewer->get_name());
+		close_image_viewer(viewer);
+	}
+}
+
+bool is_pending_close(const ImageViewer *viewer)
+{
+	for (const std::weak_ptr<ImageViewer> &weak : g.to_close_viewers) {
+		if (std::shared_ptr<ImageViewer> v = weak.lock(); v.get() == viewer)
+			return true;
+	}
+	return false;
+}
+
+// Remove (and so release the editor's reference to) the viewer at index i.
+// The viewer is moved out before the swap-remove so that, if this destroys
+// it, re-entrant calls see a consistent image_viewers.
+void remove_viewer_at(size_t i)
+{
+	std::shared_ptr<ImageViewer> owned = std::move(g.image_viewers[i]);
+	std::swap(g.image_viewers[i], g.image_viewers.back());
+	g.image_viewers.pop_back();
+}
+
+void process_pending_closes()
+{
+	// Destroying a viewer can queue further closes, so drain in batches.
+	while (!g.to_close_viewers.empty()) {
+		std::vector<std::weak_ptr<ImageViewer>> batch = std::move(g.to_close_viewers);
+		g.to_close_viewers.clear();
+
+		for (const std::weak_ptr<ImageViewer> &weak : batch) {
+			const ImageViewer *target = weak.lock().get();
+			if (!target)
+				continue;
+			for (size_t i = 0; i < g.image_viewers.size(); ++i) {
+				if (g.image_viewers[i].get() == target) {
+					remove_viewer_at(i);
+					break;
+				}
+			}
+		}
+	}
 }
 
 
@@ -502,7 +541,6 @@ ev2::Result begin_frame()
 		glfwGetFramebufferSize(g.win.ptr, &g.win.width, &g.win.height);
 	}
 
-	// I find it nicer to have ImGui captured wherever I need it to between frames
 	if (g.frame_counter++) {
 	} else {
 		g.input.t0 = glfwGetTime();
@@ -544,24 +582,22 @@ ev2::Result begin_frame()
 
 	g.gui_pass = ev2::begin_gfx_pass(g.ctx, &pass_info);
 
-	for (std::shared_ptr<ImageViewer> viewer : g.to_close_viewers) {
-		g.image_viewers.erase(viewer);
-	}
-	g.to_close_viewers.clear();
+	process_pending_closes();
 
-	for (auto it = g.image_viewers.begin(); it != g.image_viewers.end();) {
-		ImageViewer &viewer = *(*it);
+	for (size_t i = 0; i < g.image_viewers.size();) {
+		// A copy, not a reference: update() may push_back into image_viewers.
+		std::shared_ptr<ImageViewer> viewer = g.image_viewers[i];
+
 		int viewer_flags = 0;
-		viewer.update(g.ctx, &viewer_flags);
+		viewer->update(g.ctx, &viewer_flags);
 
 		if (viewer_flags & Viewport::SHOULD_CLOSE_BIT) {
-			it = g.image_viewers.erase(it);
-		} else {
-			++it;
+			remove_viewer_at(i);
+			continue;
 		}
+		++i;
 	}
 
-	std::vector<ev2::ImageID> delete_list;
 	for (auto it = g.inspector_image_viewers.begin(); it != g.inspector_image_viewers.end();) {
 		if (it->second.expired()) {
 			it = g.inspector_image_viewers.erase(it);
@@ -575,8 +611,11 @@ ev2::Result begin_frame()
 
 ev2::Result end_frame()
 {
-	for (const std::shared_ptr<ImageViewer> & viewer : g.image_viewers) {
-		if (viewer->is_auto_rendered())
+	for (size_t i = 0; i < g.image_viewers.size(); ++i) {
+		std::shared_ptr<ImageViewer> viewer = g.image_viewers[i];
+		// A viewer closed this frame may be showing an image that was just
+		// destroyed (inspector close callback), so don't render it.
+		if (viewer->is_auto_rendered() && !is_pending_close(viewer.get()))
 			viewer->render(g.ctx);
 	}
 
@@ -597,7 +636,19 @@ ev2::Result end_frame()
 void shutdown()
 {
 	g.inspector_image_viewers.clear();
-	g.image_viewers.clear();
+	{
+		// destroying viewers re-enters the image close callback.
+		auto viewers = std::move(g.image_viewers);
+		g.image_viewers.clear();
+
+		for (const std::shared_ptr<ImageViewer> &viewer : viewers) {
+			if (viewer.use_count() > 1) {
+				log_warn("Image viewer '%s' is still held at editor shutdown; "
+					"release it before calling editor::shutdown()", viewer->get_name());
+			}
+		}
+	}
+	g.to_close_viewers.clear();
 
 #ifdef EV2_ENABLE_IMGUI
 	ImGui_ImplVulkan_Shutdown();
@@ -691,7 +742,18 @@ std::shared_ptr<ImageViewer> open_image_viewer(
 	));
 
 	if (!pipeline) {
-		pipeline = "core://pipeline/screen_quad.yaml";
+		ev2::ImageFormat fmt = ev2::get_image_fmt(ev2::editor::ctx(), image);
+		switch (fmt) {
+			case IMAGE_FORMAT_RGBA8:
+			case IMAGE_FORMAT_RGBA32F:
+			case IMAGE_FORMAT_32F:
+				pipeline = "core://pipeline/screen_quad.yaml";
+				break;
+			case IMAGE_FORMAT_R8_UNORM:
+			case IMAGE_FORMAT_R8_SNORM:
+				pipeline = "core://pipeline/grayscale.yaml";
+				break;
+		}
 	}
 
 	std::string panel_name = "Viewer: "; 
@@ -716,14 +778,15 @@ std::shared_ptr<ImageViewer> open_image_viewer(
 		return nullptr;
 	}
 
-	g.image_viewers.insert(viewer);
+	g.image_viewers.push_back(viewer);
 
 	return viewer;
 }
 
 void close_image_viewer(std::shared_ptr<ImageViewer> viewer)
 {
-	g.image_viewers.erase(viewer);
+	if (viewer && !is_pending_close(viewer.get()))
+		g.to_close_viewers.push_back(viewer);
 }
 
 } // namespace ev2::editor
