@@ -138,6 +138,7 @@ ImageID create_image(GfxContext *ctx, uint32_t w, uint32_t h, uint32_t d, ImageF
 		.h = h, 
 		.d = d,
 		.levels = levels,
+		.usr_format = fmt
 	});
 }
 
@@ -150,6 +151,12 @@ void get_image_dims(GfxContext *ctx, ImageID h_img, uint32_t *w, uint32_t *h,
 	if (h) *h = img->h;
 	if (d) *d = img->d;
 	if (levels) *levels = img->levels;
+}
+
+ev2::ImageFormat get_image_fmt(GfxContext *ctx, ImageID h)
+{
+	Image *img = ctx->get_image(h);
+	return img->usr_format;
 }
 
 void set_image_name(GfxContext *ctx, ImageID h, const char *name)

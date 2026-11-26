@@ -277,7 +277,8 @@ struct Image
 	uint32_t w;
 	uint32_t h;
 	uint32_t d;
-	uint32_t levels;
+	uint32_t levels : 16;
+	ev2::ImageFormat usr_format : 16;
 
 	const char *name;
 

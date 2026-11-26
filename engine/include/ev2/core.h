@@ -232,6 +232,7 @@ void pre_destroy_callback(GfxContext *ctx, ImageID img, std::function<void()> &&
 
 void get_image_dims(GfxContext *ctx, ImageID h_img, 
 					uint32_t *w, uint32_t *h, uint32_t*d, uint32_t *levels = nullptr);
+ev2::ImageFormat get_image_fmt(GfxContext *ctx, ImageID img);
 
 /// @brief Debug helper
 void set_image_name(GfxContext *ctx, ImageID img, const char *name);
