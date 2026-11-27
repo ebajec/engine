@@ -174,7 +174,7 @@ static void image_list_imgui(GfxContext *ctx)
 	//ImGui::EndChild();
 }
 
-void post_frame_submission_stats(const RenderGraphSubmission *submissions, uint32_t count)
+void post_frame_submission_stats(const FrameGraphSubmission *submissions, uint32_t count)
 {
 	char buf[100];
 
@@ -184,7 +184,7 @@ void post_frame_submission_stats(const RenderGraphSubmission *submissions, uint3
 			for (uint32_t i = 0; i < count; ++i) {
 				sprintf(buf, "Submission %d", i);
 
-				const RenderGraphSubmission &submission = submissions[i];
+				const FrameGraphSubmission &submission = submissions[i];
 
 				ImGui::Text("%s",buf);
 				ImGui::Text("\tWait   : %d", (uint32_t)submission.wait.size());
@@ -237,7 +237,7 @@ static void resource_state_text(const char *header, const ResourceStateFlags &st
 	);
 }
 
-static void edge_tooltip(const RenderGraph *rg, const PassEdge *edge, const char *name)
+static void edge_tooltip(const FrameGraph *fg, const PassEdge *edge, const char *name)
 {
 	ImGui::BeginTooltip();
 	ImGui::Text("%s", name);
@@ -264,25 +264,25 @@ static void get_resource_name(GfxContext *ctx, std::string &out, TaggedResource 
 	}
 }
 
-static bool is_same_resource(const RenderGraph *rg, uint32_t edge1, uint32_t edge2)
+static bool is_same_resource(const FrameGraph *fg, uint32_t edge1, uint32_t edge2)
 {
-	if (edge1 > rg->edges.size() || edge2 > rg->edges.size())
+	if (edge1 > fg->edges.size() || edge2 > fg->edges.size())
 		return false;
-	return rg->edges[edge1].resource == rg->edges[edge2].resource;
+	return fg->edges[edge1].resource == fg->edges[edge2].resource;
 }
 
-void render_graph_imgui(const RenderGraph *rg)
+void frame_graph_imgui(const FrameGraph *fg)
 {
 
-	if (!g_state.render_graph_window_open)
+	if (!g_state.frame_graph_window_open)
 		return;
 
-	uint32_t node_count = (uint32_t)rg->nodes.size(); 
-	uint32_t edge_count = (uint32_t)rg->edges.size(); 
+	uint32_t node_count = (uint32_t)fg->nodes.size(); 
+	uint32_t edge_count = (uint32_t)fg->edges.size(); 
 	std::vector<std::vector<uint32_t>> incoming(node_count);
 
-	for (uint32_t e = 0; e < rg->edges.size(); ++e) {
-		const PassEdge &edge = rg->edges[e];
+	for (uint32_t e = 0; e < fg->edges.size(); ++e) {
+		const PassEdge &edge = fg->edges[e];
 
 		if (edge.dst_node == PASS_NODE_INDEX_OUT_OF_FRAME)
 			continue;
@@ -299,7 +299,7 @@ void render_graph_imgui(const RenderGraph *rg)
 
 		uint32_t max_depth = 0;
 		for (uint32_t e : incoming[n]) {
-			const PassEdge &edge = rg->edges[e];
+			const PassEdge &edge = fg->edges[e];
 			if (edge.src_node != PASS_NODE_INDEX_OUT_OF_FRAME)
 				max_depth = std::max(max_depth, depths[edge.src_node]);
 		}
@@ -337,7 +337,7 @@ void render_graph_imgui(const RenderGraph *rg)
 		float h = 0;
 
 		for (uint32_t n : level) {
-			const PassNode &node = rg->nodes[n];
+			const PassNode &node = fg->nodes[n];
 
 			ImVec2 size (100, 100);
 
@@ -373,7 +373,7 @@ void render_graph_imgui(const RenderGraph *rg)
 	}
 
 	for (uint32_t e = 0; e < edge_count; ++e) {
-		const PassEdge &edge = rg->edges[e];
+		const PassEdge &edge = fg->edges[e];
 		
 		const NodeDrawData *src_node = edge.src_node == PASS_NODE_INDEX_OUT_OF_FRAME ?
 			nullptr : &node_data[edge.src_node];
@@ -401,7 +401,7 @@ void render_graph_imgui(const RenderGraph *rg)
 
 	static float scale = 1.f;
 
-	if (ImGui::Begin("RenderGraph", &g_state.render_graph_window_open,
+	if (ImGui::Begin("FrameGraph", &g_state.frame_graph_window_open,
 				  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)
 	) {
 
@@ -461,7 +461,7 @@ void render_graph_imgui(const RenderGraph *rg)
 			g_state.selected_edge = UINT32_MAX;
 
 		for (uint32_t e = 0; e < edge_count; ++e) {
-			if (rg->edges[e].dst_node == PASS_NODE_INDEX_OUT_OF_FRAME)
+			if (fg->edges[e].dst_node == PASS_NODE_INDEX_OUT_OF_FRAME)
 				continue;
 
 			const EdgeDrawData &edge = edge_data[e];
@@ -478,7 +478,7 @@ void render_graph_imgui(const RenderGraph *rg)
 				2.0f
 			);
 
-			get_resource_name(rg->ctx, name, edge.resource);
+			get_resource_name(fg->ctx, name, edge.resource);
 
 			ImVec2 mid = ImVec2(0.5f*(p1.x + p2.x), 0.5f*(p1.y + p2.y));
 			ImVec2 text_size = ImGui::CalcTextSize(name.c_str());
@@ -503,12 +503,12 @@ void render_graph_imgui(const RenderGraph *rg)
 				has_hovered_edge = true;
 
 				if (hovered) {
-					edge_tooltip(rg, &rg->edges[e], name.c_str());
+					edge_tooltip(fg, &fg->edges[e], name.c_str());
 				}
 			}
 
-			bool matches_selection = is_same_resource(rg, e, g_state.selected_edge);
-			bool matches_hover = is_same_resource(rg, e, g_state.hovered_edge);
+			bool matches_selection = is_same_resource(fg, e, g_state.selected_edge);
+			bool matches_hover = is_same_resource(fg, e, g_state.hovered_edge);
 			bool is_selected = (g_state.selected_edge == e);
 
 			ImU32 box_bg = (is_selected || matches_selection) ? selected_bg_color
@@ -540,21 +540,21 @@ void inspector_panel_imgui(GfxContext *ctx)
 	if (ImGui::Begin(INSPECTOR_PANEL_NAME)) {
 		if (prev_frame) {
 			ev2::imgui::post_frame_submission_stats(
-				prev_frame->render_graph->submissions.data(), 
-				(uint32_t)prev_frame->render_graph->submissions.size()
+				prev_frame->frame_graph->submissions.data(), 
+				(uint32_t)prev_frame->frame_graph->submissions.size()
 			);
 		}
 		image_list_imgui(ctx);
 		buffer_list_imgui(ctx);
 
-		if (ImGui::RadioButton("Show render graph", g_state.render_graph_window_open)) {
-			g_state.render_graph_window_open = !g_state.render_graph_window_open;
+		if (ImGui::RadioButton("Show frame graph", g_state.frame_graph_window_open)) {
+			g_state.frame_graph_window_open = !g_state.frame_graph_window_open;
 		}
 	}
 	ImGui::End();
 
 	if (prev_frame) {
-		render_graph_imgui(prev_frame->render_graph.get());
+		frame_graph_imgui(prev_frame->frame_graph.get());
 	}
 }
 

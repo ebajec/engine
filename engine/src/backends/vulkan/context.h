@@ -11,6 +11,7 @@
 #include "utils/array.h"
 
 #include "backends/vulkan/resource.h"
+#include "backends/vulkan/frame_graph.h"
 #include "backends/vulkan/pipeline.h"
 #include "backends/vulkan/mesh.h"
 #include "backends/vulkan/upload_pool.h"
@@ -132,10 +133,6 @@ struct QueueFamily
 //------------------------------------------------------------------------------
 // Frame context
 
-struct RenderGraph;
-struct PassNode;
-struct Pass;
-
 struct SyncKey {
 	TaggedResource resource;
 	VkQueue queue;
@@ -167,19 +164,12 @@ struct TransientCommands
 	VkResult get_cmds(uint32_t count, VkCommandBuffer *out_cmds);
 };
 
-struct RenderPass;
-
-struct Pass
+// @brief Shell that provides a context pointer with a node 
+// so that on the user side only a single handle is required. 
+struct UserPass
 {
 	GfxContext *ctx;
-	std::vector<Command> cmds;
-
-	std::vector<std::function<void(VkCommandBuffer)>> custom_callbacks;
-	Array<char, uint32_t, 256> push_constant_data;
-
-	std::string name;
-	uint32_t queue_family_index;
-	std::unique_ptr<RenderPass> gfx;
+	PassNode node;
 };
 
 struct FrameContext
@@ -195,12 +185,10 @@ struct FrameContext
 	double dt;
 	ev2::BufferID ubo;
 
-	std::deque<ev2::Pass> pending_passes;
+	std::deque<UserPass> pending_passes;
 
-	// One entry per graphics pass recorded this frame, rebuilt from scratch
-	// every frame. Because each FrameContext owns its own, a frame never writes
-	// into a buffer an in-flight frame is still reading.
-	GPUPool<ev2::PassData> gpu_pass_info;
+	// One entry per graphics pass recorded this frame.
+	GPUPool<PassData> gpu_pass_info;
 
 	std::vector<TransientCommands> commands;
 
@@ -216,7 +204,7 @@ struct FrameContext
 	// render target for current swapchain image
 	const ev2::RenderTarget *screen_target;
 
-	std::unique_ptr<RenderGraph> render_graph;
+	std::unique_ptr<FrameGraph> frame_graph;
 
 	std::unordered_map<SyncKey, ResourceSync, SyncKey::Hash>
 		sync_map;
@@ -234,200 +222,6 @@ struct GPUFramedata
 	float t;
 	float dt;
 	alignas(8) glm::ivec2 resolution;
-};
-
-//------------------------------------------------------------------------------
-// Render graph
-
-static constexpr uint32_t PASS_NODE_INDEX_OUT_OF_FRAME = UINT32_MAX;
-
-struct PassBarrier 
-{
-	ResourceStateFlags src_state;
-	ResourceStateFlags dst_state;
-	TaggedResource resource;
-
-	// write flag for destination
-	bool is_write : 1;
-
-	inline bool is_queue_transfer() const {
-		return src_state.queue_family_index != dst_state.queue_family_index;
-	}
-};
-
-struct PassEdge
-{
-	uint32_t src_node;
-	uint32_t dst_node;
-
-	ResourceStateFlags src_state;
-	ResourceStateFlags dst_state;
-	TaggedResource resource;
-
-	bool src_write : 1;
-	bool dst_write : 1;
-
-	struct Key
-	{
-		uint32_t src_pass;
-		uint32_t dst_pass;
-		uint64_t resource;
-	};
-
-	constexpr bool operator == (const PassEdge &other) {
-		return 
-			resource == other.resource && 
-			src_node == other.src_node &&
-			dst_node == other.dst_node;
-	}
-
-	struct KeyHash {
-		using is_transparent = void;
-		size_t operator()(const Key& k) const noexcept {
-			size_t h1 = std::hash<uint64_t>{}(k.src_pass);
-			size_t h2 = std::hash<uint64_t>{}(k.dst_pass);
-			size_t h3 = std::hash<uint64_t>{}(k.resource);
-
-			return hash_combine(hash_combine(h1, h2), h3);
-		}
-    };
-
-	struct KeyEquals {
-		using is_transparent = void;
-
-		bool operator()(const PassEdge& a, const Key &key) const {
-			return 
-				a.src_node == key.src_pass &&
-				a.dst_node == key.dst_pass &&
-				a.resource.u64 == key.resource;
-		}
-
-		bool operator()(const Key& a, const Key &b) const {
-			return 
-				a.src_pass == b.src_pass &&
-				a.dst_pass == b.dst_pass &&
-				a.resource == b.resource;
-		}
-	};
-
-	Key get_key() const {
-		return Key{
-			.src_pass = src_node,
-			.dst_pass = dst_node,
-			.resource = resource
-		};
-	}
-
-	bool is_cross_queue() const {
-		return 
-			src_state.queue_family_index != dst_state.queue_family_index;
-	}
-
-	bool is_out_of_frame() const {
-		return 
-			src_node == PASS_NODE_INDEX_OUT_OF_FRAME ||
-			dst_node == PASS_NODE_INDEX_OUT_OF_FRAME;
-	}
-};
-
-struct PassCommand
-{
-	ev2::Command base;
-	uint32_t barrier_count;
-};
-
-struct RenderPass
-{
-	RenderTargetID target;
-	ViewID view;
-	Rect viewport;
-	Rect scissor;
-
-	GfxPassInfo info;
-
-	// Contains UBO with this pass's PassData. The set is allocated in
-	// begin_gfx_pass but only written in end_frame, once gpu_pass_info has been
-	// uploaded and its buffer is known not to move.
-	VkDescriptorSet descriptor_set;
-
-	// Index into FrameContext::gpu_pass_info.
-	uint32_t pass_data_idx = 0;
-
-	bool render_to_swapchain() {
-		return !target.is_valid();
-	}
-};
-
-struct PassNode
-{
-	std::vector<PassCommand> commands;
-
-	std::vector<PassBarrier> barriers;
-	std::vector<PassBarrier> pre_barriers;
-	std::vector<PassBarrier> post_barriers;
-
-	robin_hood::unordered_flat_map<uint64_t, ResourceStateFlags> 
-		final_states;
-
-	const ev2::Pass *pass;
-
-	std::vector<std::function<void(VkCommandBuffer)>> custom_callbacks;
-	Array<char, uint32_t, 256> push_constant_data;
-
-	std::unique_ptr<RenderPass> gfx;
-
-	std::string name;
-
-	uint32_t submission_idx;
-	uint32_t barrier_offset;
-	uint32_t queue_family_index;
-	bool has_outgoing_edge : 1 = false;
-
-	bool is_gfx_node() const {
-		return gfx.get();
-	}
-};
-
-struct RenderGraphSubmission
-{
-	std::vector<const PassNode *> nodes;
-
-	std::vector<VkSemaphoreSubmitInfo> wait;
-	std::vector<VkSemaphoreSubmitInfo> signal;
-
-	VkCommandBuffer cmds;
-
-	uint32_t queue_index;
-};
-
-struct RenderGraph
-{
-	ev2::GfxContext *ctx;
-
-	std::vector<RenderGraphSubmission> submissions;
-
-	// Satisfies a valid topological order given by the order out the input passes
-	std::deque<PassNode> nodes;
-
-	std::vector<PassEdge> edges;
-
-	robin_hood::unordered_map<
-		PassEdge::Key,
-		uint32_t,
-		PassEdge::KeyHash,
-		PassEdge::KeyEquals
-	> edge_idx_map;
-
-	std::unordered_map<uint64_t, uint32_t> buffer_passes;
-	std::unordered_map<uint64_t, uint32_t> image_passes;
-
-	robin_hood::unordered_map<TaggedResource, uint32_t> 
-		last_written_by_node;
-
-	std::vector<QueueSubmitter *> queues;
-
-	uint32_t gfx_counter;
-	uint32_t compute_counter;
 };
 
 //------------------------------------------------------------------------------

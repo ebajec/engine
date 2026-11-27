@@ -68,6 +68,8 @@ struct FlushParams
 
 struct UploadPool2
 {
+	std::string name;
+
 	// filled but not yet flushed.  Always has at least one chunk; the last element
 	// may be partially filled.
 	std::vector<std::unique_ptr<UploadChunk>> pending_chunks;
@@ -105,6 +107,9 @@ struct UploadPool2
 	QueueFamily *queue_family;
 	GfxContext *ctx;
 
+	// Node for this pool's GPU commands
+	PassNode *fg_node;
+
 	static UploadPool2 *create(
 		GfxContext *ctx, 
 		QueueFamily *queue_family,
@@ -114,7 +119,7 @@ struct UploadPool2
 	void post_commit_sync(UploadEntry &ent, ResourceState &state);
 
 	UploadChunk *get_new_chunk();
-	UploadChunk *create_chunk();
+	UploadChunk *create_chunk(size_t size);
 	void destroy_chunk(UploadChunk *chunk);
 	void reset_chunk(UploadChunk *chunk);
 
@@ -124,7 +129,14 @@ struct UploadPool2
 	void commit(uint64_t idx, BufferID buf, const BufferUpload *regions, uint32_t count);
 	void commit(uint64_t idx, ImageID buf, const ImageUpload *regions, uint32_t count);
 
-	Result flush(RenderGraph *rg);
+	// @brief Must be called at the beginning of each frame.  Places a node
+	// this pool in the frame graph and store a reference to it, which gets cleared
+	// on flush.
+	Result prepare(FrameGraph *fg);
+
+	// @brief Flushed all pending writes to this pool and prepares the necessary GPU
+	// commands.
+	Result flush(FrameGraph *fg);
 };
 
 }

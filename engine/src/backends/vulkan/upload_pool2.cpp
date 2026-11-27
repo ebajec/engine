@@ -1,28 +1,96 @@
 #include "upload_pool2.h"
+#include "frame_graph.h"
+
+#include <format>
+
 namespace ev2 {
 
-UploadChunk *UploadPool2::create_chunk()
+UploadChunk *UploadPool2::create_chunk(size_t size)
 {
+	VkBuffer buffer;
+	VmaAllocation allocation;
 
+	VkBufferCreateInfo buf_ci = {
+		.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+		.pNext = nullptr,
+		.flags = 0,
+		.size = (VkDeviceSize)size,
+		.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+		.sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+	};
+
+	VmaAllocationCreateInfo alloc_ci = {
+		.flags = 
+			VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | 
+			VMA_ALLOCATION_CREATE_MAPPED_BIT,
+		.usage = VMA_MEMORY_USAGE_AUTO,
+		.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, 
+		.preferredFlags = VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+		.memoryTypeBits = UINT32_MAX,
+		.pool = nullptr,
+		.minAlignment = 0,
+	};
+
+	VmaAllocationInfo alloc_info;
+
+	VkResult result = vmaCreateBuffer(ctx->allocator, 
+								   &buf_ci, &alloc_ci, &buffer, 
+								   &allocation, &alloc_info); 
+
+	if (result != VK_SUCCESS) {
+		log_error("Failed to create buffer for upload pool");
+		return nullptr;
+	}
+
+	return new UploadChunk{
+		.buffer = buffer,
+		.allocation = allocation,
+		.memory = alloc_info.deviceMemory,
+		.memory_offset = alloc_info.offset,
+		.size = size,
+		.mapped_ptr = alloc_info.pMappedData,
+		.top = 0,
+		.done_value = 0
+	};
 }
 
 void UploadPool2::destroy_chunk(UploadChunk *chunk)
 {
-
+	vkUnmapMemory(ctx->device,chunk->memory);
+	vmaDestroyBuffer(ctx->allocator, chunk->buffer, chunk->allocation);
 }
 
 void UploadPool2::reset_chunk(UploadChunk *chunk)
 {
-
+	chunk->top = 0;
 }
 
-static UploadPool2 *create(
+UploadChunk *UploadPool2::get_new_chunk()
+{
+	uint64_t value = 0;
+	VkResult result = vkGetSemaphoreCounterValueKHR(ctx->device, semaphore, &value);
+
+	if (result != VK_SUCCESS)
+		return nullptr;
+
+	if (retired_chunks.empty() || retired_chunks.front()->done_value < value) {
+		return create_chunk(chunk_size);
+	} else {
+		UploadChunk *chunk = retired_chunks.front().release();
+		reset_chunk(chunk);
+		return chunk;
+	}
+}
+
+UploadPool2 *UploadPool2::create(
 	GfxContext *ctx, 
 	QueueFamily *queue_family,
 	size_t chunk_size
 )
 {
+	static std::atomic_uint64_t id_ctr;
 	return new UploadPool2{
+		.name = std::format("pool{}", id_ctr++),
 		.chunk_size = chunk_size,
 		.queue_family = queue_family,
 		.ctx = ctx,
@@ -31,6 +99,7 @@ static UploadPool2 *create(
 
 UploadRegion UploadPool2::alloc(size_t nbytes, size_t align)
 {
+	const bool has_pending = !pending_chunks.empty();
 	uint64_t base = curr_flush_value;
 	uint64_t offset = base % chunk_size;
 
@@ -38,15 +107,24 @@ UploadRegion UploadPool2::alloc(size_t nbytes, size_t align)
 
 	// Not enough space in current chunk
 	if (nbytes > chunk_size) {
+		log_error("Unimplemented");
+		abort();
 	}
-	else if (pending_chunks.empty()) {
-		chunk = pending_chunks.emplace_back(create_chunk()).get();
-	} 
+	if (pending_chunks.empty()) {
+		chunk = pending_chunks.emplace_back(get_new_chunk()).get();
+		curr_flush_value = 0;
+	}
 	else if (offset + nbytes > chunk_size) {
+		retired_chunks.push(std::move(pending_chunks.back()));
+		pending_chunks.pop_back();
 		chunk = pending_chunks.emplace_back(get_new_chunk()).get();
 		curr_flush_value = align_up(curr_flush_value, chunk_size);
 	} else {
 		chunk = pending_chunks.back().get();
+	}
+
+	if (!chunk) {
+		log_error("Failed to allocate new upload region");
 	}
 
 	uint64_t done_value = ++alloc_ctr;
@@ -141,7 +219,7 @@ void UploadPool2::commit(uint64_t idx, BufferID buf, const BufferUpload *regions
 
 	Buffer *buffer = ctx->get_buffer(buf);
 
-	post_commit_sync(ent, buffer->state);
+	//post_commit_sync(ent, buffer->state);
 }
 
 void UploadPool2::commit(uint64_t idx, ImageID img, const ImageUpload *regions, uint32_t count)
@@ -193,10 +271,20 @@ void UploadPool2::commit(uint64_t idx, ImageID img, const ImageUpload *regions, 
 
 	Image *image = ctx->get_image(img);
 
-	post_commit_sync(ent, image->state);
+	//post_commit_sync(ent, image->state);
 }
 
-Result UploadPool2::flush(RenderGraph *rg)
+Result UploadPool2::prepare(FrameGraph *fg)
+{
+	fg_node = fg_place_node(fg, PassNode{
+		.name = std::format("{}_upload", name),
+		.queue_family_index = queue_family->index,
+	});
+
+	return SUCCESS;
+}
+
+Result UploadPool2::flush(FrameGraph *rg)
 {
 	if (pending_chunks.empty()) {
 		return SUCCESS;
@@ -242,8 +330,49 @@ Result UploadPool2::flush(RenderGraph *rg)
 		return result;
 	}
 
-	vk_result = record_commands(VK_NULL_HANDLE);
-	result = check_vk_result(vk_result, "Failed to submit uploads");
+	if (!fg_node) {
+		log_error("Upload pool %s has no active pass node");
+		return ev2::EUNKNOWN;
+	}
+
+	for (size_t i = 0; i < entries.size(); ++i) {
+		constexpr VkPipelineStageFlags2 dst_stage = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+		constexpr VkAccessFlags2 dst_access = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+
+		UploadEntry *ent = &entries[i];
+		if (ent->has_semaphore)
+			continue;
+
+		switch (ent->type) {
+			case UPLOAD_TYPE_2_BUFFER: {
+				fg_node->usr_commands.push_back(CmdUseBuffer{
+					.buffer = ent->resource.to_buffer(),
+					.usage = USAGE_TRANSFER_DST
+				});
+				break;
+			}
+			case UPLOAD_TYPE_2_IMAGE: {
+				fg_node->usr_commands.push_back(CmdUseImage{
+					.image = ent->resource.to_image(),
+					.usage = USAGE_TRANSFER_DST
+				});
+				break;
+			}
+		}
+	}
+
+	fg_node->usr_commands.push_back(CmdCustom{
+		.callback_id = (uint32_t)fg_node->custom_callbacks.size(),
+	});
+
+	fg_node->custom_callbacks.push_back([this](VkCommandBuffer cmds){
+		record_commands(cmds);
+	});
+
+	//vk_result = record_commands(VK_NULL_HANDLE);
+	//result = check_vk_result(vk_result, "Failed to submit uploads");
+	
+	fg_node = nullptr;
 
 	return result;
 }
@@ -284,6 +413,7 @@ static inline void record_image_copy(VkCommandBuffer cmds,
 
 VkResult UploadPool2::record_commands(VkCommandBuffer cmds)
 {
+	/*
 	std::vector<VkImageMemoryBarrier2> image_barriers;
 	std::vector<VkBufferMemoryBarrier2> buffer_barriers;
 
@@ -358,6 +488,8 @@ VkResult UploadPool2::record_commands(VkCommandBuffer cmds)
 
 	vkCmdPipelineBarrier2(cmds, &dependency_info);
 
+	*/
+
 	size_t buf_idx = 0;
 	size_t img_idx = 0;
 
@@ -388,50 +520,43 @@ VkResult UploadPool2::record_commands(VkCommandBuffer cmds)
 		}
 	}
 
-	uint64_t done_value = alloc_ctr;
-
-	VkCommandBufferSubmitInfo cmd_info = {
-		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
-		.commandBuffer = cmds
-	};
-
-	VkSemaphoreSubmitInfo signal_info = {
-		.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
-		.semaphore = semaphore,
-		.value = done_value,
-		.stageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
-		.deviceIndex = 0,
-	};
-
-	VkSubmitInfo2 submit_info = {
-		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
-
-		.flags = 0,
-
-		.waitSemaphoreInfoCount = (uint32_t)queues[1].waits.size(),
-		.pWaitSemaphoreInfos = queues[1].waits.data(),
-
-		.commandBufferInfoCount = 1,
-		.pCommandBufferInfos = &cmd_info,
-
-		.signalSemaphoreInfoCount = 1,
-		.pSignalSemaphoreInfos = &signal_info,
-	};
-
-	//log_info(
-	//	"Flushed uploads:\n"
-	//	"	epoch=%lld\n"
-	//	"	size=%lld\n"
-	//	"	start=%lld",
-	//	(unsigned long long)epoch.id, 
-	//	(unsigned long long)epoch.size, 
-	//	(unsigned long long)flush_start
-	//);
-
 	queues[1].buffers.clear();
 	queues[1].images.clear();
-	queues[1].waits.clear();
+	entries.clear();
 
+	//uint64_t done_value = alloc_ctr;
+
+	//VkCommandBufferSubmitInfo cmd_info = {
+	//	.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,
+	//	.commandBuffer = cmds
+	//};
+
+	//VkSemaphoreSubmitInfo signal_info = {
+	//	.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+	//	.semaphore = semaphore,
+	//	.value = done_value,
+	//	.stageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+	//	.deviceIndex = 0,
+	//};
+
+	//VkSubmitInfo2 submit_info = {
+	//	.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+
+	//	.flags = 0,
+
+	//	.waitSemaphoreInfoCount = (uint32_t)queues[1].waits.size(),
+	//	.pWaitSemaphoreInfos = queues[1].waits.data(),
+
+	//	.commandBufferInfoCount = 1,
+	//	.pCommandBufferInfos = &cmd_info,
+
+	//	.signalSemaphoreInfoCount = 1,
+	//	.pSignalSemaphoreInfos = &signal_info,
+	//};
+
+	//queues[1].waits.clear();
+
+	return VK_SUCCESS;
 }
 
 }
