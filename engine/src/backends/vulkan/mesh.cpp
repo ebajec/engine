@@ -1,7 +1,6 @@
 #include "ev2/core.h"
 
 #include "backends/vulkan/context.h"
-#include "utils/asset_table.h"
 
 #include "mesh.h"
 

@@ -8,6 +8,14 @@ layout (location = 1) in vec2 in_uv;
 
 layout (location = 0) out vec4 out_color;
 
+layout (push_constant) uniform PC {
+	int cell_scale;
+	float F;
+	float noise_scale;
+	int octaves;
+	float speed;
+} pc;
+
 vec2 rot90(vec2 v)
 {
 	return vec2(-v.y, v.x);
@@ -16,7 +24,10 @@ vec2 rot90(vec2 v)
 vec2 get_u(vec2 p)
 {
 	vec2 u = normalize(vec2(p.y, -p.x));
-	return u;
+	return normalize(vec2(
+		perlin(p, 8, 0),
+		perlin(p, 8, 1)
+	));
 }
 
 vec2 phasor(
@@ -67,14 +78,6 @@ vec2 phasor(
 
 	return acc;
 }
-
-layout (push_constant) uniform PC {
-	int cell_scale;
-	float F;
-	float noise_scale;
-	int octaves;
-	float speed;
-} pc;
 
 void main()
 {

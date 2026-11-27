@@ -77,13 +77,19 @@ float sdf(vec3 p, vec3 dir, float lip, out float h, inout vec3 fog)
 	float dh = (p.z - h) / (abs(dir.z) + length(dir.xy)*lip);
 	float dc = max(abs(p.x), abs(p.y)) - TERRAIN_WIDTH;
 
+	float d = max(dh, dc);
+
 	if (dh > dc) {
-	if (p.z < 0.0)
-		fog += max(dh*(1 + h)*vec3(0.1,0.3,0.5), vec3(0));
-	else 
-		fog += 0.02*clamp(1 - 6*p.z*max(h, 0.1),0,1)*vec3(0.01,0.01,0.02);
+		if (p.z < 0.0) {
+			fog = 0*max(vec3(dh), fog);
+			//fog += min(-p.z, 0.08)*vec3(0.1,0.2,0.5);//0*max(-dh*h*vec3(0.1,0.2,0.5), vec3(0));
+		} else {
+			float f = 0.04 * exp(h - 4*p.z);
+			float I = clamp(1 - 6*p.z*max(h, 0.1),0,1);
+			fog += f*vec3(0.01,0.01,0.02);
+		}
 	}
-	return max(dh, dc);
+	return d;
 }
 
 vec3 normal(vec2 p)
@@ -97,7 +103,7 @@ vec3 normal(vec2 p)
 	return normalize(vec3(vec2(zl - zr, zb - zt) / (2. * h), 1));
 }
 
-#define SUN vec3(5*vec2(cos(ftime()),sin(ftime())),3)
+#define SUN vec3(5*vec2(cos(ftime()),sin(ftime())),1)
 
 float light(vec3 o)
 {
@@ -114,17 +120,28 @@ float light(vec3 o)
 	float t = 0;
 	float d = 0;
 	vec3 fog = vec3(0);
+
+	float absorption = 0.0; 
+
+	float f = 0.0;
+
 	for (int i = 0; i < max_its; ++i) {
 		vec3 p = o + t * dir;
 		d = sdf(p, dir, lip, h, fog);
 		t += d;
 
-		if (t > dmax)
-			return clamp(dot(n, dir), 0.1, 1);
-		else if (d < eps)
-			return 0.1;
+		if (p.z < 0)
+			absorption += 0.01;
+
+		if (t > dmax) {
+			f = clamp(dot(n, dir), 0.0, 0.9);
+			break;
+		} else if (d < eps) {
+			break;
+		}
 	}
-	return 0.1;
+
+	return 0.1 + exp (-absorption) * f;
 }
 
 vec3 map(vec3 o, vec3 dir)
