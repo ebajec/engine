@@ -3,7 +3,9 @@
 
 #include "ev2/utils/common.h"
 
+#include <algorithm>
 #include <vector>
+#include <queue>
 
 template<typename T>
 struct GPUPool
@@ -19,8 +21,6 @@ struct GPUPool
 	ev2::BufferUsageFlags usage = 0;
 
 	// A better data structure could be used - this works for now
-	//std::set<uint32_t, std::less<uint32_t>> updates;
-
 	std::vector<uint32_t> updates;
 
 	//@brief allocate a new entry
@@ -153,29 +153,66 @@ bool GPUPool<T>::update(ev2::GfxContext *ctx)
 		resized = true;
 	}
 
-	uint32_t count = resized ? 
-		static_cast<uint32_t>(data.size()) :
-		static_cast<uint32_t>(updates.size());
+	// Data on the gpu can be strided to fit alignment requirements
+	// (UBO's, for example).
+	//
+	// to allow consolidation of upload regions, we allocate stride
+	// bytes per element in the staging region
 
-	size_t upload_size = count * sizeof(T);
+	ev2::UploadContext uc;
 
-	ev2::UploadContext uc = ev2::begin_upload(ctx, upload_size, stride);
-	std::vector<ev2::BufferUpload> uploads(count);
+	std::vector<ev2::BufferUpload> regions;
+	if (resized) {
+		size_t nbytes = (size_t)data.size() * stride; 
+ 		uc = ev2::begin_upload(ctx, nbytes, alignof(T));
 
-	// TODO: Consolidate...
-	for (size_t i = 0; i < count; ++i) {
-		size_t idx = resized ? i : updates[i];
+		regions.push_back(ev2::BufferUpload{
+			.src_offset = 0,
+			.dst_offset = 0,
+			.size = nbytes,
+		});
+		for (size_t i = 0; i < data.size(); ++i)
+			memcpy((char*)uc.ptr + i*stride, &data[i], sizeof(T));
+	} else {
+ 		uc = ev2::begin_upload(ctx, updates.size() * stride, alignof(T));
 
-		((T*)uc.ptr)[i] = data[idx];
-		uploads[i] = {
-			.src_offset = i*sizeof(T),
-			.dst_offset = idx*stride,
-			.size = sizeof(T)
-		};
+		// Not great, but should be ok for now.
+		std::sort(updates.begin(), updates.end());
+		updates.erase(std::unique(updates.begin(), updates.end()), updates.end());
+
+		uint32_t region_count = 0;
+
+		for (uint32_t i = 0, prev_idx = UINT32_MAX - 1; i < updates.size(); ++i) {
+			uint32_t idx = updates[i];
+			if (idx != prev_idx + 1) { // does not overflow b/c UINT32_MAX - 1
+				++region_count;
+			}
+			prev_idx = idx;
+		}
+
+		regions.reserve(region_count);
+
+		ev2::BufferUpload *upload = nullptr;
+		for (uint32_t i = 0, prev_idx = UINT32_MAX - 1; i < updates.size(); ++i) {
+			uint32_t idx = updates[i];
+
+			if (idx == prev_idx + 1) { // does not overflow b/c UINT32_MAX - 1
+				assert(upload);
+				upload->size += stride;
+			} else {
+				upload = &regions.emplace_back(ev2::BufferUpload{
+					.src_offset = i * stride,
+					.dst_offset = idx * stride,
+					.size = stride,
+				});
+			}
+			memcpy((char*)uc.ptr + i*stride, &data[idx], sizeof(T));
+			prev_idx = idx;
+		}
 	}
 
 	ev2::commit_buffer_uploads(
-		ctx, uc, buffer, uploads.data(), (uint32_t)uploads.size());
+		ctx, uc, buffer, regions.data(), (uint32_t)regions.size());
 
 	updates.clear();
 

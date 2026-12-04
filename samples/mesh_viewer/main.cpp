@@ -385,7 +385,7 @@ int MeshViewer::update()
 		return result;
 
 	ImGui::Begin("Editor");
-	if (ImGui::SliderInt("Instances", &instance_count, 1, 1024)) {
+	if (ImGui::SliderInt("Instances", &instance_count, 1, 1000000)) {
 		generate_objects();
 	}
 	if (ImGui::SliderInt("Subdivisions", &ico_subdivs, 1, 8)) {

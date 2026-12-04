@@ -14,7 +14,8 @@
 #include "backends/vulkan/frame_graph.h"
 #include "backends/vulkan/pipeline.h"
 #include "backends/vulkan/mesh.h"
-#include "backends/vulkan/upload_pool.h"
+
+#include "backends/vulkan/upload_pool2.h"
 
 #include <glm/mat4x4.hpp>
 #include <list>
@@ -23,6 +24,7 @@
 
 #define EV2_MAX_FRAMES_IN_FLIGHT 2
 #define EV2_FRAME_TIMEOUT 1e9
+#define DEFAULT_UPLOAD_CHUNK_SIZE (1 << 24)
 
 #define MAKE_VERSIONED_HANDLE_ACCESS(Type, TypeLower)\
 inline Type##ID emplace_##TypeLower(Type &&val) {\
@@ -318,9 +320,8 @@ struct GfxContext
 	FrameContext frames[EV2_MAX_FRAMES_IN_FLIGHT];
 	
 	// Upload pools 
-	std::unique_ptr<UploadPool, void(*)(UploadPool*)> pool = {
-		nullptr, UploadPool::destroy
-	};
+	// TODO: Convert this to Pool<T,1> and add iterator for it
+	std::vector<std::unique_ptr<UploadPool2>> upload_pools;
 
 	std::unique_ptr<Vfs> vfs = nullptr;
 	// Assets

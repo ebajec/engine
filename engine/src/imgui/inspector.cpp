@@ -8,6 +8,8 @@
 #ifdef EV2_ENABLE_IMGUI
 
 #include <imgui.h>
+#include <implot.h>
+#include <implot_internal.h>
 #include "imgui_internal.h"
 
 #include "backends/vulkan/context.h"
@@ -534,6 +536,16 @@ void frame_graph_imgui(const FrameGraph *fg)
 
 void inspector_panel_imgui(GfxContext *ctx)
 {
+	size_t tot_bytes = 0;
+	size_t tot_alloc = 0;
+
+	for (std::unique_ptr<UploadPool2> &pool : ctx->upload_pools) {
+		tot_bytes += pool->last_flush_size;
+		tot_alloc += pool->alloc_size;
+	}
+	g_state.tracks.upload_bytes.add(ctx->get_current_frame()->t, (double)tot_bytes);
+	g_state.tracks.upload_alloc.add(ctx->get_current_frame()->t, (double)tot_alloc);
+
 	const FrameContext *prev_frame = ctx->frame_counter ? 
 		ctx->get_frame(ctx->frame_counter - 1) : nullptr;
 
@@ -550,6 +562,18 @@ void inspector_panel_imgui(GfxContext *ctx)
 		if (ImGui::RadioButton("Show frame graph", g_state.frame_graph_window_open)) {
 			g_state.frame_graph_window_open = !g_state.frame_graph_window_open;
 		}
+
+		Track &uploads = g_state.tracks.upload_bytes;
+
+		int history = (int)uploads.count;
+		if (ImGui::SliderInt("Upload history", &history, 16, 8192, "%d samples",
+				ImGuiSliderFlags_Logarithmic | ImGuiSliderFlags_AlwaysClamp)) {
+			uploads.resize((uint64_t)history);
+			g_state.tracks.upload_alloc.resize((uint64_t)history);
+		}
+
+		uploads.plot();
+		g_state.tracks.upload_alloc.plot();
 	}
 	ImGui::End();
 
@@ -566,6 +590,100 @@ void editor_panel_imgui(GfxContext *ctx)
 		}
 	}
 	ImGui::End();
+}
+
+Track::Track(const std::string_view in_name, uint64_t in_count,
+		const std::string_view in_suffix, std::vector<UnitPrefix> in_prefixes,
+		TrackStyle in_style) :
+	name(in_name), counter(0), count(in_count),
+	suffix(in_suffix), prefixes(std::move(in_prefixes)), style(in_style)
+{
+	ts.reset(new double[count]);
+	xs.reset(new double[count]);
+}
+
+void Track::plot()
+{
+	const int n = (int)std::min(counter, count);
+	const int oldest = counter > count ? (int)(counter % count) : 0;
+
+	double max = 0;
+	for (int i = 0; i < n; ++i)
+		max = std::max(max, std::abs(xs[i]));
+
+	UnitPrefix unit = {"", 1.};
+	for (const UnitPrefix &prefix : prefixes) {
+		if (max >= prefix.min)
+			unit = prefix;
+	}
+
+	const std::string label = unit.name + suffix;
+
+	struct Samples {
+		const Track *track;
+		int oldest;
+		double scale;
+	} samples = {this, oldest, unit.min};
+
+	auto get_sample = [](int i, void *usr) {
+		const Samples *s = static_cast<const Samples *>(usr);
+		const uint64_t idx = (uint64_t)(s->oldest + i) % s->track->count;
+		return ImPlotPoint(s->track->ts[idx], s->track->xs[idx] / s->scale);
+	};
+
+	if (ImPlot::BeginPlot(name.c_str(), ImVec2(-1, 200))) {
+		ImPlot::SetupAxes("t", label.c_str(),
+			ImPlotAxisFlags_AutoFit, ImPlotAxisFlags_AutoFit);
+		switch (style) {
+			case TrackStyle::Lines:
+				ImPlot::PlotLineG(name.c_str(), get_sample, &samples, n);
+				break;
+			case TrackStyle::Bars:
+				// Fit to [0, 2 * max] so the peak (and a constant rate) sits
+				// in the middle of the plot instead of on its top edge.
+				ImPlot::FitPointY(0);
+				ImPlot::FitPointY(2. * max / unit.min);
+				ImPlot::PlotStairsG(name.c_str(), get_sample, &samples, n,
+					ImPlotSpec(ImPlotProp_Flags,
+						ImPlotStairsFlags_PreStep | ImPlotStairsFlags_Shaded,
+						ImPlotProp_FillAlpha, fill_alpha));
+				break;
+		}
+		ImPlot::EndPlot();
+	}
+}
+
+void Track::resize(uint64_t new_count)
+{
+	new_count = std::max<uint64_t>(new_count, 1);
+
+	if (new_count == count)
+		return;
+
+	std::unique_ptr<double[]> new_ts(new double[new_count]);
+	std::unique_ptr<double[]> new_xs(new double[new_count]);
+
+	// Copy the newest samples that fit, oldest first, so the ring starts over
+	// at index 0.
+	const uint64_t kept = std::min({counter, count, new_count});
+
+	for (uint64_t i = 0; i < kept; ++i) {
+		const uint64_t idx = (counter - kept + i) % count;
+		new_ts[i] = ts[idx];
+		new_xs[i] = xs[idx];
+	}
+
+	ts = std::move(new_ts);
+	xs = std::move(new_xs);
+	count = new_count;
+	counter = kept;
+}
+
+void Track::add(double t, double x)
+{
+	uint64_t idx = (counter++) % count;
+	ts[idx] = t;
+	xs[idx] = x;
 }
 
 }

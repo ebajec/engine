@@ -537,6 +537,14 @@ ev2::Result fg_compile(FrameGraph *fg)
 		}
 	}
 
+	// TODO: This will work for now, but if nodes are to be merged then 
+	// there will need to be a way to specify when the ones with custom
+	// semaphore signals must be put into their own submission
+	for (const FrameGraph::CustomSignal &signal : fg->custom_signals) {
+		uint32_t idx = signal.node->submission_idx;
+		fg->submissions[idx].signal.push_back(signal.info);
+	}
+
 	//-----------------------------------------------------------------------------
 	// Necessary synchronization for swapchain
 
@@ -1122,6 +1130,14 @@ static VkResult fg_record_node(FrameGraph*fg, const PassNode &node, VkCommandBuf
 PassNode *fg_place_node(FrameGraph *fg, PassNode &&node)
 {
 	return &fg->nodes.emplace_back(std::move(node));
+}
+
+void fg_add_signal(FrameGraph *fg, PassNode *node, const VkSemaphoreSubmitInfo &info)
+{
+	fg->custom_signals.push_back({
+		node,
+		info
+	});
 }
 
 VkResult fg_record(FrameGraph *fg)

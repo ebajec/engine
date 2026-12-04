@@ -203,47 +203,45 @@ void destroy_image(GfxContext *ctx, ImageID h)
 
 UploadContext begin_upload(GfxContext *ctx, size_t bytes, size_t align)
 {
-	UploadPool *pool = ctx->pool.get();
+	UploadPool2 *pool = ctx->upload_pools[0].get();
 
-	UploadPool::alloc_result_t allocation = pool->alloc(bytes, align);
+	UploadRegion region = pool->alloc(bytes, align);
 
 	return UploadContext {
-		.ptr = allocation.ptr,
+		.ptr = region.ptr,
 		.size = bytes,
-		.allocation_index = allocation.idx,
+		.allocation_index = region.index,
 	};
 }
 
 uint64_t commit_buffer_uploads(GfxContext *ctx, UploadContext uc, BufferID buf, 
 							   BufferUpload up)
 {
-	UploadPool *pool = ctx->pool.get();
-	return pool->commit_buffer(uc.allocation_index, buf, &up, 1);
+	return ctx->upload_pools[0]->commit(uc.allocation_index, buf, &up, 1);
 }
 
 uint64_t commit_buffer_uploads(GfxContext *ctx, UploadContext uc, BufferID buf, 
 							   const BufferUpload *regions, uint32_t count)
 {
-	UploadPool *pool = ctx->pool.get();
-	return pool->commit_buffer(uc.allocation_index, buf, regions, count);
+	return ctx->upload_pools[0]->commit(uc.allocation_index, buf, regions, count);
 }
 
 uint64_t commit_image_uploads(GfxContext *ctx, UploadContext uc, ImageID img, 
 							  const ImageUpload *regions, uint32_t count)
 {
-	UploadPool *pool = ctx->pool.get();
-	return pool->commit_image(uc.allocation_index, img, regions, count); 
+	return ctx->upload_pools[0]->commit(uc.allocation_index, img, regions, count); 
 }
 
 void flush_uploads(GfxContext *ctx) 
 {
-	ctx->pool->flush();
+	return;
+	//ctx->upload_pools[0]->flush();
 }
 
-ev2::Result wait_complete(GfxContext *ctx, uint64_t sync)
-{
-	return ctx->pool->wait_for(sync);
-}
+//ev2::Result wait_complete(GfxContext *ctx, uint64_t sync)
+//{
+//	return ctx->pool->wait_for(sync);
+//}
 
 //------------------------------------------------------------------------------
 // Textures

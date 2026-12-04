@@ -180,9 +180,16 @@ struct QueueSubmitter;
 
 struct FrameGraph
 {
+	struct CustomSignal
+	{
+		PassNode *node;
+		VkSemaphoreSubmitInfo info;
+	};
+
 	ev2::GfxContext *ctx;
 
 	std::vector<FrameGraphSubmission> submissions;
+	std::vector<CustomSignal> custom_signals;
 
 	// Satisfies a valid topological order given by the order of the input passes
 	std::deque<PassNode> nodes;
@@ -215,7 +222,10 @@ extern Result fg_compile(FrameGraph *fg);
 extern VkResult fg_record(FrameGraph *fg);
 extern VkResult fg_submit(const FrameGraph *fg);
 
+// @brief Place a node into the render graph.
+// @return Stable pointer to the node until the graph is submitted.
 extern PassNode *fg_place_node(FrameGraph *fg, PassNode &&node);
+extern void fg_add_signal(FrameGraph *fg, PassNode *node, const VkSemaphoreSubmitInfo &info);
 
 }
 

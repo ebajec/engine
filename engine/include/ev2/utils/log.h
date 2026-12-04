@@ -20,6 +20,7 @@ typedef enum
 	LOG_LEVEL_INFO,
 	LOG_LEVEL_WARN,
 	LOG_LEVEL_ERROR,
+	LOG_LEVEL_FATAL,
 	LOG_LEVEL_MAX_ENUM
 } log_level_t;
 
@@ -46,7 +47,7 @@ extern void log_set_file(log_level_t lvl, FILE *file);
 #define log_warn(format, ...)  _log_function(LOG_LEVEL_WARN, __FILE__, __LINE__, format, ##__VA_ARGS__)
 #define log_error(format, ...) _log_function(LOG_LEVEL_ERROR, __FILE__, __LINE__, format, ##__VA_ARGS__)
 #define log_error_nofileinfo(format, ...) _log_function(LOG_LEVEL_ERROR, nullptr, 0, format, ##__VA_ARGS__)
-#define log_fatal(format, ...) _log_function(LOG_LEVEL_ERROR, __FILE__, __LINE__, format, ##__VA_ARGS__)
+#define log_fatal(format, ...) _log_function(LOG_LEVEL_FATAL, __FILE__, __LINE__, format, ##__VA_ARGS__)
 #else 
 #define log_info(format, ...);
 #define log_error(format, ...);

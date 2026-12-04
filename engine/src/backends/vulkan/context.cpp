@@ -9,6 +9,8 @@
 #include "utils/platform.h"
 #include "ev2/utils/ansi_colors.h"
 
+#include "upload_pool2.h"
+
 #include "stb_image.h"
 
 #include <cstdarg>
@@ -1274,12 +1276,20 @@ static ev2::Result create_device_resources(ev2::GfxContext *ctx)
 	size_t upload_capacity = (1 << 9) * (1 << 20);
 	size_t upload_alignment = 512;
 
-	ctx->pool.reset(ev2::UploadPool::create(ctx, 
-		ctx->graphics_family,
-		upload_capacity, 
-		upload_alignment, 
-		(1 << 14)
-	));
+	ctx->upload_pools.emplace_back(
+		ev2::UploadPool2::create(
+			ctx, 
+			ctx->graphics_family,
+			DEFAULT_UPLOAD_CHUNK_SIZE 
+		)
+	);
+
+	//ctx->pool.reset(ev2::UploadPool::create(ctx, 
+	//	ctx->graphics_family,
+	//	upload_capacity, 
+	//	upload_alignment, 
+	//	(1 << 14)
+	//));
 
 	return ev2::SUCCESS;
 }
@@ -1628,7 +1638,7 @@ static Result init_vfs(GfxContext *ctx)
 
 		std::stringstream msg;
 		
-		int idx = 0;
+		unsigned idx = 0;
 		for (const auto &[name, path] : failures) {
 			msg << std::format("\t" ANSI_YELLOW({}) ":{}", name, path);
 			if (++idx < failures.size())
@@ -1866,7 +1876,6 @@ void destroy_context(GfxContext *ctx)
 	}
 
 	ctx->assets.reset();
-	ctx->pool.reset();
 
 	ctx->transforms_gpu.destroy(ctx);
 
@@ -1877,6 +1886,8 @@ void destroy_context(GfxContext *ctx)
 	ctx->view_pool.reset();
 
 	destroy_swap_chain(ctx, ctx->swap_chain);
+
+	ctx->upload_pools.clear();
 
 	delete ctx;
 }

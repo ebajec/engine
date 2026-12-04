@@ -88,7 +88,7 @@ MeshID create_mesh(GfxContext *ctx, const MeshGeometry *geom)
 void destroy_mesh(GfxContext *ctx, MeshID id)
 {
 	Mesh *mesh = ctx->get_mesh(id);
-	::operator delete[] (mesh->geom.vtx_data, std::align_val_t{mesh->geom.vtx_align});
+	::operator delete (mesh->geom.vtx_data, std::align_val_t{mesh->geom.vtx_align});
 	::operator delete[] (mesh->geom.idx_data, std::align_val_t{get_idx_type_align(mesh->geom.idx_type)});
 
 	ev2::destroy_buffer(ctx, mesh->buffer);

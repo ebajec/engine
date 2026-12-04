@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 log_callback_t _log_callback{};
 log_flags _log_flags = LOG_ERROR_BIT;
@@ -10,6 +11,7 @@ log_flags _log_flags = LOG_ERROR_BIT;
 static FILE * _log_files[LOG_LEVEL_MAX_ENUM] = {
 	stdout, 
 	stdout,
+	stderr,
 	stderr
 };
 void _log_function(log_level_t lvl, const char *file, int line, const char *format, ...) 
@@ -26,23 +28,25 @@ void _log_function_internal(log_level_t lvl, const char *file, int line, const c
 
 	switch(lvl) {
 		case LOG_LEVEL_INFO:
-		if (_log_flags & LOG_INFO_BIT)
-			fprintf(out, ANSI_CYAN([INFO])" ");
-		break;
-
+			if (_log_flags & LOG_INFO_BIT)
+				fprintf(out, ANSI_CYAN([INFO])" ");
+			break;
 		case LOG_LEVEL_WARN:
-		if (_log_flags & LOG_WARN_BIT)
-			fprintf(out, ANSI_YELLOW([WARN])" ");
-		break;
-
+			if (_log_flags & LOG_WARN_BIT)
+				fprintf(out, ANSI_YELLOW([WARN])" ");
+			break;
 		case LOG_LEVEL_ERROR:
-		if (_log_flags & LOG_ERROR_BIT) {
-			fprintf(out, ANSI_RED([ERROR])" ");
-		   	if (file)
+			if (_log_flags & LOG_ERROR_BIT) {
+				fprintf(out, ANSI_RED([ERROR])" ");
+				if (file)
+					fprintf(out, ANSI_PINK(%s:%d)" ", file, line);
+			}
+			break;
+		case LOG_LEVEL_FATAL:
+			fprintf(out, ANSI_RED([FATAL])" ");
+			if (file)
 				fprintf(out, ANSI_PINK(%s:%d)" ", file, line);
-		}
-		break;
-
+			break;
 		case LOG_LEVEL_MAX_ENUM:
 			return;
 	}
@@ -52,6 +56,11 @@ void _log_function_internal(log_level_t lvl, const char *file, int line, const c
 	fprintf(out, "\n");
 
 	if (_log_callback) _log_callback(lvl, format, args);
+
+	if (lvl == LOG_LEVEL_FATAL) { 
+		fflush(out);
+		abort();
+	}
 }
 
 void log_set_file(log_level_t lvl, FILE *file)

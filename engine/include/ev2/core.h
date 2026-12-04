@@ -42,6 +42,8 @@ MAKE_ASSET_HANDLE(Shader);
 MAKE_ASSET_HANDLE(ImageFile);
 MAKE_ASSET_HANDLE(Model);
 
+MAKE_HANDLE(UploadPool);
+
 enum {
 	EV2_BASE_SET_BINDLESS, 
 	EV2_BASE_SET_PER_FRAME,
@@ -192,7 +194,7 @@ struct UploadContext
 {
 	void *ptr;
 	size_t size;
-	uint32_t allocation_index;
+	uint64_t allocation_index;
 };
 
 UploadContext begin_upload(GfxContext *ctx, size_t bytes, size_t align);

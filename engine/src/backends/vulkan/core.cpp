@@ -913,6 +913,12 @@ Result begin_frame(GfxContext *ctx)
 	frame->screen_target = ctx->swap_chain.targets[image_index];
 	frame->render_finished_semaphore = ctx->swap_chain.semaphores[image_index];
 
+	for (std::unique_ptr<UploadPool2> &pool : ctx->upload_pools) {
+		result = pool->prepare(frame->frame_graph.get());
+		if (result != SUCCESS)
+			return result;
+	}
+
 	//------------------------------------------------------------------------------
 	// Update stuff
 
@@ -1046,7 +1052,13 @@ ev2::Result end_frame(GfxContext *ctx)
 	frame->gpu_pass_info.update(ctx);
 	ctx->mesh_info.update(ctx);
 	ctx->transforms_gpu.update(ctx);
-	flush_uploads(ctx);
+	//flush_uploads(ctx);
+
+	for (std::unique_ptr<UploadPool2> &pool : ctx->upload_pools) {
+		result = pool->flush(frame->frame_graph.get());
+		if (result != SUCCESS)
+			return result;
+	}
 
 	update_builtin_descriptor_sets(ctx, frame);
 
