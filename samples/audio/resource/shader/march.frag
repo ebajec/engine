@@ -45,8 +45,8 @@ float func(vec3 p, out vec4 color)
 	const int bins = min(128, u_spec.bins);
 
 	float scale = 8/float(bins);
-	float fscale = 1024;
-	float roughness = 0.0;
+	float fscale = 768;
+	float roughness = 0.3;
 
 	float t = ftime();
 
@@ -60,7 +60,7 @@ float func(vec3 p, out vec4 color)
 	for (int i = 0; i < OFRACS; ++i) {
 		c2n[i] = cos(f * factor);
 		s2n[i] = sin(f * factor);
-		//factor *= base;
+		factor *= base;
 	}
 
 	float sd = 1e10;
@@ -72,41 +72,45 @@ float func(vec3 p, out vec4 color)
 
 	float spacing = 1.0/bins;
 
-	for (int i = 0; i < bins; ++i) {
-		float c = u_spec.coeffs[i];
+	vec3 pi = 0.1*p; 
+	const float r = length(pi.xy);
 
-		int io = i % OFRACS;
-		vec3 ci = c2n[io];
+	for (int o = 0; o < bins; o += OFRACS) {
+		for (int j = 0; j < OFRACS; ++j) {
+			int i = o + j;
 
-		float x = c * ci.x * ci.y * ci.z * scale;
+			float c = u_spec.coeffs[i];
 
-		float c2 = u_spec.coeffs[bins - i - 1];
-		vec3 off = 0.4*vec3(0,0,3 - 5*(1 + c2) * z.x);
-		vec3 pi = 0.1*p; 
+			vec3 ci = c2n[j];
 
-		float R1 = c2*spacing * (i);
-		float R2 = mix(c2,c, 1 - roughness)*spacing;
+			float x = c * ci.x * ci.y * ci.z * scale;
 
-		float torus1 = sd_torus(abs(pi + off), R1, R2); 
-		float torus2 = sd_torus(vec3(pi -off), R1, R2); 
-		float sd_i = min(torus1, torus2) - 0.3*R2 * h; 
+			float c2 = u_spec.coeffs[bins - i - 1];
+			vec3 off = 0.4*vec3(0,0,3 - 5*(1 + c2) * z.x);
 
-		if (sd_i < sd)
-			color.rgb += 10*abs(x) * u_palette.colors[i].rgb;
+			float R1 = c2*spacing * (i);
+			float R2 = mix(c2,c, 1 - roughness)*spacing;
 
-		sd = smin(sd_i, sd, 0.1 + 0.35 * dc);
+			// this is two symmetric tori aligned to z-axis
+			float sd_i = length(vec2(r - R1, abs(pi.z) - abs(off.z))) - R2 - 0.3*R2*h;
 
-		h += x;
+			if (sd_i < sd)
+				color.rgb += 10*abs(x) * u_palette.colors[i].rgb;
 
-		c2n[io] = ci * dw.x - s2n[io] * dw.y;
-		s2n[io] = dw.x * s2n[io] + dw.y * ci;
+			sd = smin(sd_i, sd, 0.1 + 0.35 * dc);
 
-		ci = c2n[io];
+			h += x;
 
-		c2n[io] = ci * ci - s2n[io] * s2n[io];
-		s2n[io] = 2 * s2n[io] * ci;
+			c2n[j] = ci * dw.x - s2n[j] * dw.y;
+			s2n[j] = dw.x * s2n[j] + dw.y * ci;
 
-		z = cmul(z, dz);
+			ci = c2n[j];
+
+			c2n[j] = ci * ci - s2n[j] * s2n[j];
+			s2n[j] = 2 * s2n[j] * ci;
+
+			z = cmul(z, dz);
+		}
 	}
 
 	return sd;
@@ -168,6 +172,8 @@ vec3 map1(vec3 o, vec3 dir)
 		if (abs(d) < eps || oob)
 			break;
 	}
+
+	//return vec3(0.01*float(it));
 
 	if (!oob) {
 		vec3 n = grad(p, d);
