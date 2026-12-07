@@ -336,7 +336,6 @@ struct GfxContext
 	std::unique_ptr<Pool<Bindings>> bindings_pool;
 	std::unique_ptr<Pool<View>> view_pool;
 	std::unique_ptr<Pool<Mesh>> mesh_pool;
-	std::unique_ptr<Pool<glm::mat4>> transform_pool;
 
 	DeferredDeleteQueue deferred_delete;
 

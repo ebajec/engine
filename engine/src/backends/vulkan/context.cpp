@@ -1704,7 +1704,6 @@ GfxContext *create_context_for_vulkan(const GfxContextVulkanInfo &params)
 	ctx->image_pool.reset(Pool<ev2::Image>::create());
 	ctx->texture_pool.reset(Pool<ev2::Texture>::create());
 	ctx->bindings_pool.reset(Pool<ev2::Bindings>::create());
-	ctx->transform_pool.reset(Pool<glm::mat4>::create());
 	ctx->mesh_pool.reset(Pool<Mesh>::create());
 
 	// Call before init_device_resources so the number of swapchain
