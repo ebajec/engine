@@ -36,6 +36,7 @@ target_link_libraries(${TARGET} PUBLIC
     imgui
 	spirv-reflect-static
 	stb
+	cgltf
 	yaml-cpp::yaml-cpp
     glm::glm
 )

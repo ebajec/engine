@@ -245,15 +245,107 @@ void flush_uploads(GfxContext *ctx)
 
 //------------------------------------------------------------------------------
 // Textures
+//
+// Each texture's pool id is currently shared with the bindless handle.
 
-TextureID create_texture(GfxContext *ctx, ImageID img, TextureFilter filter,
-						 uint32_t level, uint32_t layer)
+static void write_bindless_slots(GfxContext *ctx, uint32_t first, uint32_t count,
+								 VkSampler sampler, VkImageView view)
+{
+	assert(first + count <= EV2_MAX_BINDLESS_DESCRIPTORS);
+
+	std::vector<VkDescriptorImageInfo> infos(count, VkDescriptorImageInfo{
+		.sampler = sampler,
+		.imageView = view,
+		.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+	});
+
+	VkWriteDescriptorSet write = {
+		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+		.dstSet = ctx->bindless_set,
+		.dstBinding = 0,
+		.dstArrayElement = first,
+		.descriptorCount = count,
+		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+		.pImageInfo = infos.data(),
+	};
+
+	vkUpdateDescriptorSets(ctx->device, 1, &write, 0, 0);
+}
+
+ev2::Result create_default_texture(GfxContext *ctx)
+{
+	ImageID img = create_image(ctx, 1, 1, 1, IMAGE_FORMAT_RGBA8, IMAGE_USAGE_SAMPLED_BIT);
+
+	if (!img.is_valid())
+		return set_error(ev2::EINIT_FAILED, "Failed to create default texture image");
+
+	set_image_name(ctx, img, "default_texture");
+
+	const uint32_t white = 0xFFFFFFFF;
+	UploadContext uc = begin_upload(ctx, sizeof(white), alignof(uint32_t));
+	memcpy(uc.ptr, &white, sizeof(white));
+	ImageUpload up = { .w = 1, .h = 1 };
+	commit_image_uploads(ctx, uc, img, &up, 1);
+
+	VkSamplerCreateInfo sampler_info = {
+		.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+		.magFilter = VK_FILTER_NEAREST,
+		.minFilter = VK_FILTER_NEAREST,
+		.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+		.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+		.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+		.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT,
+		.maxLod = VK_LOD_CLAMP_NONE,
+	};
+
+	VkSampler sampler;
+	if (vkCreateSampler(ctx->device, &sampler_info, nullptr, &sampler) != VK_SUCCESS) {
+		destroy_image(ctx, img);
+		return set_error(ev2::EVULKAN, "Failed to create default texture sampler");
+	}
+
+	Image *image = ctx->get_image(img);
+
+	ImageViewKey view_key = {
+		.type = VK_IMAGE_VIEW_TYPE_2D,
+		.aspectMask = image->aspect_mask,
+		.baseMipLevel = 0,
+		.levelCount = VK_REMAINING_MIP_LEVELS,
+		.baseArrayLayer = 0,
+		.layerCount = 1,
+		.format = image->format,
+	};
+
+	ctx->default_texture = Texture{
+		.img = img,
+		.sampler = sampler,
+		.view = get_image_view(ctx, image, view_key),
+	};
+
+	write_bindless_slots(ctx, 0, EV2_MAX_BINDLESS_DESCRIPTORS,
+		ctx->default_texture.sampler, ctx->default_texture.view);
+
+	return ev2::SUCCESS;
+}
+
+void destroy_default_texture(GfxContext *ctx)
+{
+	if (ctx->default_texture.sampler)
+		vkDestroySampler(ctx->device, ctx->default_texture.sampler, nullptr);
+	if (ctx->default_texture.img.is_valid())
+		destroy_image(ctx, ctx->default_texture.img);
+
+	ctx->default_texture = Texture{};
+}
+
+static TextureID create_texture_internal(GfxContext *ctx, ImageID img, uint32_t level, uint32_t layer, VkSampler sampler)
 {
 	TextureID out_id = ctx->emplace_texture(Texture{});
 
 	if (out_id.id >= EV2_MAX_BINDLESS_DESCRIPTORS) {
-		log_error("Number of created textures exceeds maximum (%d)", 
+		log_error("Number of created textures exceeds maximum (%d)",
 			EV2_MAX_BINDLESS_DESCRIPTORS);
+		ctx->texture_pool->deallocate(to_pool_id(out_id));
 		return EV2_NULL_HANDLE(Texture);
 	}
 
@@ -271,8 +363,23 @@ TextureID create_texture(GfxContext *ctx, ImageID img, TextureFilter filter,
 
 	VkImageView view = get_image_view(ctx, image, view_key);
 
-	VkSampler sampler;
+	Texture *texture = ctx->get_texture(out_id);
 
+	*texture = Texture{
+		.img = img,
+		.sampler = sampler,
+		.view = view
+	};
+
+	write_bindless_slots(ctx, get_bindless_handle(ctx, out_id), 1, sampler, view);
+
+	return out_id;
+}
+
+TextureID create_texture(GfxContext *ctx, ImageID img, TextureFilter filter,
+						 uint32_t level, uint32_t layer)
+{
+	VkSampler sampler;
 	VkFilter min_filt, mag_filt;
 
 	switch(filter) {
@@ -310,38 +417,29 @@ TextureID create_texture(GfxContext *ctx, ImageID img, TextureFilter filter,
 	if (result != VK_SUCCESS)
 		return EV2_NULL_HANDLE(Texture);
 
-	Texture *texture = ctx->get_texture(out_id);
+	TextureID tex = create_texture_internal(ctx, img, level, layer, sampler);
 
-	*texture = Texture{
-		.img = img,
-		.filter = filter,
-		.sampler = sampler,
-		.view = view
-	};
+	if (!tex.is_valid())
+		vkDestroySampler(ctx->device, sampler, nullptr);
 
-	// The slot in the bindless array is keyed by the id in the pool
-	
-	VkDescriptorImageInfo image_info = {
-		.sampler = sampler,
-		.imageView = view,
-		.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-	};
+	return tex;
+}
 
-	assert(out_id.id < EV2_MAX_BINDLESS_DESCRIPTORS);
+TextureID create_texture(GfxContext *ctx, ImageID img, const VkSamplerCreateInfo *info,
+						 uint32_t level, uint32_t layer)
+{
+	VkSampler sampler;
+	VkResult result = vkCreateSampler(ctx->device, info, nullptr, &sampler);
 
-	VkWriteDescriptorSet write = {
-		.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-		.dstSet = ctx->bindless_set,
-		.dstBinding = 0,
-		.dstArrayElement = get_bindless_handle(ctx, out_id),
-		.descriptorCount = 1,
-		.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-		.pImageInfo = &image_info,
-	};
+	if (result != VK_SUCCESS)
+		return EV2_NULL_HANDLE(Texture);
 
-	vkUpdateDescriptorSets(ctx->device, 1, &write, 0, 0);
+	TextureID tex = create_texture_internal(ctx, img, level, layer, sampler);
 
-	return out_id;
+	if (!tex.is_valid())
+		vkDestroySampler(ctx->device, sampler, nullptr);
+
+	return tex;
 }
 
 static void destroy_texture_internal(GfxContext *ctx, TaggedResource resource)
@@ -349,25 +447,9 @@ static void destroy_texture_internal(GfxContext *ctx, TaggedResource resource)
 	TextureID tex_id = resource.to_texture();
 	Texture *tex = ctx->get_texture(tex_id);
 
-	// TODO: Replace with dummy texture
-	//
-	//VkDescriptorImageInfo image_info = {
-	//	.sampler = VK_NULL_HANDLE,
-	//	.imageView = VK_NULL_HANDLE,
-	//	.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
-	//};
-
-	//VkWriteDescriptorSet write = {
-	//	.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-	//	.dstSet = ctx->bindless_set,
-	//	.dstBinding = 0,
-	//	.dstArrayElement = get_bindless_handle(ctx, tex_id),
-	//	.descriptorCount = 1,
-	//	.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-	//	.pImageInfo = &image_info,
-	//};
-
-	//vkUpdateDescriptorSets(ctx->device, 1, &write, 0, 0);
+	// Replace the freed slot back with the default texture
+	write_bindless_slots(ctx, get_bindless_handle(ctx, tex_id), 1,
+		ctx->default_texture.sampler, ctx->default_texture.view);
 
 	vkDestroySampler(ctx->device, tex->sampler, nullptr);
 	ctx->texture_pool->deallocate(to_pool_id(tex_id));
@@ -375,10 +457,7 @@ static void destroy_texture_internal(GfxContext *ctx, TaggedResource resource)
 
 uint32_t get_bindless_handle(GfxContext *ctx, TextureID h)
 {
-	if (!h.is_valid())
-		return 0;
-
-	return h.id - 1;
+	return h.id;
 }
 
 void destroy_texture(GfxContext *ctx, TextureID h)
@@ -402,6 +481,42 @@ void get_texture_dims(GfxContext *ctx, TextureID h_tex, uint32_t *w, uint32_t *h
 {
 	Texture *tex = ctx->get_texture(h_tex);
 	get_image_dims(ctx, tex->img, w, h, d);
+}
+
+//------------------------------------------------------------------------------
+// Materials
+
+MaterialID create_material(GfxContext *ctx, const MaterialInfo *info) 
+{
+	Material material{
+		.base_color_tex = info->base_color_tex,
+	};
+
+	memcpy(material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));
+
+	MaterialGPU gpu_material{
+		.base_color_tex = get_bindless_handle(ctx, material.base_color_tex),
+	};
+	memcpy(gpu_material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));
+
+	// GPU index == pool slot
+	MaterialID id = ctx->emplace_material(std::move(material));
+	ctx->material_info.place(id.id, gpu_material);
+
+	return id;
+}
+
+void destroy_material(GfxContext *ctx, MaterialID material)
+{
+	if (!ctx->is_valid_material(material)) {
+		log_error("Invalid MaterialID passed to destroy_material: id=%d, gen=%d",
+			material.id, material.gen);
+		return;
+	}
+
+	// Stale ids read the default material (index 0) until the slot is reused
+	ctx->material_info.place(material.id, ctx->material_info.data[0]);
+	ctx->material_pool->deallocate(to_pool_id(material));
 }
 
 //-----------------------------------------------------------------------------

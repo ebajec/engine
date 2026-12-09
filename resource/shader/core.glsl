@@ -41,6 +41,13 @@ struct MeshInfo
 	MeshBuffer buf;
 };
 
+struct MaterialInfo
+{
+	vec4 base_color_factor;
+	uint base_color_tex;
+	uint pad[3]; // pad to 32 bytes
+};
+
 struct FrameInfo
 {
 	uint t_sec;
@@ -83,6 +90,11 @@ layout (set = PER_FRAME_SET, std430, binding = 1) readonly buffer MeshInfoBuffer
 layout (set = PER_FRAME_SET, std430, binding = 2) readonly buffer TransformBuffer
 {
 	mat4 u_transforms[];
+};
+
+layout (set = PER_FRAME_SET, std430, binding = 3) readonly buffer MaterialBuffer
+{
+	MaterialInfo u_materials[];
 };
 
 layout (set = PER_PASS_SET, std140, binding = 0) uniform PassInfoBuffer

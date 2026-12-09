@@ -35,6 +35,11 @@ struct GPUPool
 	// @return true if a valid id was passed
 	bool set(uint32_t idx, const T& mat);
 
+	// @brief Set the entry at idx, growing the table if needed (new entries
+	// before idx are value-initialized). For tables indexed by an id that is
+	// allocated elsewhere (e.g. a Pool slot) avoids mixing with add()/remove().
+	void place(uint32_t idx, const T& val);
+
 	/// @brief Upload new data to the GPU if anything has changed.
 	/// @return True if buffer was resized, false otherwise
 	bool update(ev2::GfxContext *ctx);
@@ -124,6 +129,19 @@ bool GPUPool<T>::set(uint32_t idx, const T& mat)
 	updates.push_back(idx);
 
 	return true;
+}
+
+template<typename T>
+void GPUPool<T>::place(uint32_t idx, const T& val)
+{
+	T tmp = val;
+
+	if (idx >= data.size())
+		data.resize(std::max(5 * data.size() / 4, (size_t)idx + 1));
+
+	data[idx] = std::move(tmp);
+
+	updates.push_back(idx);
 }
 
 template<typename T>

@@ -14,3 +14,6 @@
 [submodule "external/miniaudio/miniaudio"]
 	path = external/miniaudio/miniaudio
 	url = https://github.com/mackron/miniaudio
+[submodule "external/cgltf/cgltf"]
+	path = external/cgltf/cgltf
+	url = git@github.com:jkuhlmann/cgltf.git

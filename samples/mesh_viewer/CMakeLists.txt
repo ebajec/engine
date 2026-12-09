@@ -14,3 +14,5 @@ target_link_libraries(mesh_viewer PRIVATE
 	ev2-engine
 	ev2-editor
 )
+
+ev2_add_mount(mesh_viewer NAME mesh_viewer DIR resource)

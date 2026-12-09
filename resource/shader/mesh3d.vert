@@ -6,22 +6,24 @@
 layout (location = 0) out vec3 out_pos;
 layout (location = 1) out vec2 out_uv;
 layout (location = 2) out vec3 out_normal;
-layout (location = 3) flat out uint out_tex_id;
-layout (location = 4) flat out uint out_inst_id;
+layout (location = 3) flat out uint out_base_color_tex_id;
+layout (location = 4) flat out vec4 out_base_color_factor;
 
-struct MeshInstance
+struct DrawInstance
 {
-	uint tex_id;
-	uint transform_id;
+	uint mesh_id;
+	uint material_id;
+	uint loc_transform_id;
+	uint world_transform_id;
 };
 
-layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer MeshInstanceBuffer
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer DrawInstanceBuffer
 {
-	MeshInstance data[];
+	DrawInstance data[];
 };
 
 layout (push_constant) uniform PC {
-	MeshInstanceBuffer inst;
+	DrawInstanceBuffer inst;
 } pc;
 
 mat3 cofactor_signed(mat3 m)
@@ -33,11 +35,17 @@ mat3 cofactor_signed(mat3 m)
 
 void main()
 {
-	int inst_id = gl_InstanceIndex - gl_BaseInstance;
-	MeshInfo mesh_info = u_meshes[gl_BaseInstance];
+	int inst_id = gl_InstanceIndex;
+	DrawInstance inst = pc.inst.data[inst_id];
+
+	MaterialInfo material = u_materials[inst.material_id];
+	MeshInfo mesh_info = u_meshes[inst.mesh_id];
 	MeshVertex vert = read_vertex(mesh_info, gl_VertexIndex);
 	
-	mat4 T = u_transforms[pc.inst.data[inst_id].transform_id];
+	mat4 T = 
+		u_transforms[inst.world_transform_id] * 
+		u_transforms[inst.loc_transform_id];
+
 	mat3 cof = cofactor_signed(mat3(T));
 
 	vec3 pos = (T * vec4(vert.pos, 1)).xyz; 
@@ -46,8 +54,8 @@ void main()
 	out_pos = pos;
 	out_uv = vert.uv;
 	out_normal = normal;
-	out_tex_id = pc.inst.data[inst_id].tex_id;
-	out_inst_id = inst_id;
+	out_base_color_tex_id = material.base_color_tex;
+	out_base_color_factor = material.base_color_factor;
 
 	gl_Position = u_pass.pv*vec4(pos, 1);
 }

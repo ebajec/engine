@@ -1251,16 +1251,24 @@ static ev2::Result create_device_resources(ev2::GfxContext *ctx)
 		ev2::BUFFER_USAGE_TRANSFER_DST_BIT | 
 		ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT
 	);
+	ctx->material_info = GPUPool<MaterialGPU>(
+		(size_t)offset_alignment,
+		ev2::BUFFER_USAGE_TRANSFER_DST_BIT | 
+		ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT
+	);
 
-	ctx->view_pool.reset(Pool<ev2::View>::create());
+	// Defaults for GPU resources, at index 0 (the null handle's slot)
+	ctx->transforms_gpu.add(glm::mat4(1.f));
 
-	for (uint32_t i = 0; i < ctx->max_frames_in_flight; ++i) {
-		result = create_frame_context(ctx, &ctx->frames[i]);
+	// White, sampling the default texture (bindless slot 0)
+	ctx->material_info.place(0, MaterialGPU{
+		.base_color_factor = {1, 1, 1, 1},
+		.base_color_tex = 0
+	});
 
-		if (result)
-			return result;
-	}
-
+	// mesh_info[0] (default cube) is written by create_default_mesh below,
+	// once an upload pool exists
+	
 	glm::mat4 proj_def = glm::mat4(1.f);
 	glm::mat4 view_def = glm::mat4(1.f);
 
@@ -1268,6 +1276,13 @@ static ev2::Result create_device_resources(ev2::GfxContext *ctx)
 		glm::value_ptr(proj_def), glm::value_ptr(view_def));
 
 	ctx->default_view = ctx->emplace_view(std::move(viewdata));
+
+	for (uint32_t i = 0; i < ctx->max_frames_in_flight; ++i) {
+		result = create_frame_context(ctx, &ctx->frames[i]);
+
+		if (result)
+			return result;
+	}
 
 	// Assets
 	ctx->assets.reset(AssetTable::create(ctx));
@@ -1278,18 +1293,20 @@ static ev2::Result create_device_resources(ev2::GfxContext *ctx)
 
 	ctx->upload_pools.emplace_back(
 		ev2::UploadPool2::create(
-			ctx, 
+			ctx,
 			ctx->graphics_family,
-			DEFAULT_UPLOAD_CHUNK_SIZE 
+			DEFAULT_UPLOAD_CHUNK_SIZE
 		)
 	);
 
-	//ctx->pool.reset(ev2::UploadPool::create(ctx, 
-	//	ctx->graphics_family,
-	//	upload_capacity, 
-	//	upload_alignment, 
-	//	(1 << 14)
-	//));
+	// Needs the bindless set and an upload pool
+	result = ev2::create_default_texture(ctx);
+	if (result != ev2::SUCCESS)
+		return result;
+
+	result = ev2::create_default_mesh(ctx);
+	if (result != ev2::SUCCESS)
+		return result;
 
 	return ev2::SUCCESS;
 }
@@ -1705,6 +1722,8 @@ GfxContext *create_context_for_vulkan(const GfxContextVulkanInfo &params)
 	ctx->texture_pool.reset(Pool<ev2::Texture>::create());
 	ctx->bindings_pool.reset(Pool<ev2::Bindings>::create());
 	ctx->mesh_pool.reset(Pool<Mesh>::create());
+	ctx->view_pool.reset(Pool<ev2::View>::create());
+	ctx->material_pool.reset(Pool<ev2::Material>::create());
 
 	// Call before init_device_resources so the number of swapchain
 	// images can be obtained
@@ -1876,7 +1895,12 @@ void destroy_context(GfxContext *ctx)
 
 	ctx->assets.reset();
 
+	ev2::destroy_default_texture(ctx);
+	ev2::destroy_default_mesh(ctx);
+
 	ctx->transforms_gpu.destroy(ctx);
+	ctx->mesh_info.destroy(ctx);
+	ctx->material_info.destroy(ctx);
 
 	for (uint32_t i = 0; i < ctx->max_frames_in_flight; ++i) {
 		ctx->frames[i].gpu_pass_info.destroy(ctx);

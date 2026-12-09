@@ -296,10 +296,22 @@ struct Image
 struct Texture
 {
 	ImageID img;
-	TextureFilter filter;
 	VkSampler sampler;
 	VkImageView view;
 };
+
+struct Material{
+	float base_color_factor[4];
+	TextureID base_color_tex;
+};
+
+struct alignas(16) MaterialGPU
+{
+	float base_color_factor[4];
+	uint32_t base_color_tex;
+	uint32_t pad[3]; // pad to 32 bytes
+};
+static_assert(sizeof(MaterialGPU) == 32);
 
 struct ImageFile
 {
@@ -325,6 +337,10 @@ static inline VkFormat image_format_to_vk(ev2::ImageFormat fmt)
 }
 
 extern VkImageView get_image_view(GfxContext *ctx, Image *image, const ImageViewKey &key);
+
+// Creates ctx->default_texture and writes it into every bindless slot.
+ev2::Result create_default_texture(GfxContext *ctx);
+void destroy_default_texture(GfxContext *ctx);
 
 void destroy_image_internal(GfxContext *ctx, TaggedResource resource);
 void destroy_buffer_internal(GfxContext *ctx, TaggedResource resource);

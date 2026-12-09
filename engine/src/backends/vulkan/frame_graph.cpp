@@ -434,6 +434,12 @@ ev2::Result fg_compile(FrameGraph *fg)
 					.usage = USAGE_STORAGE_READ_GRAPHICS
 				});
 			}
+			if (ctx->material_info.buffer.is_valid()) {
+				fg_use_buffer(*fg, ctx, node_idx, CmdUseBuffer{
+					.buffer = ctx->material_info.buffer,
+					.usage = USAGE_STORAGE_READ_GRAPHICS
+				});
+			}
 		}
 
 		uint32_t cmd_count = (uint32_t)node.usr_commands.size();
@@ -456,7 +462,7 @@ ev2::Result fg_compile(FrameGraph *fg)
 					break;
 				}
 				case DrawMesh: {
-					const Mesh * mesh = ctx->get_mesh(cmd.draw_mesh.mesh);
+					const Mesh * mesh = get_mesh_or_default(ctx, cmd.draw_mesh.mesh);
 					CmdUseBuffer use_cmd = {
 						.buffer = mesh->buffer,
 						.usage = USAGE_STORAGE_READ_GRAPHICS
@@ -1064,7 +1070,7 @@ static VkResult fg_record_node(FrameGraph*fg, const PassNode &node, VkCommandBuf
 			}
 			case DrawMesh: {
 				CmdDrawMesh cmd = base_cmd.draw_mesh;
-				Mesh *mesh = ctx->get_mesh(cmd.mesh);
+				Mesh *mesh = get_mesh_or_default(ctx, cmd.mesh);
 				Buffer *buffer = ctx->get_buffer(mesh->buffer);
 
 				size_t ibo_start;
@@ -1072,7 +1078,7 @@ static VkResult fg_record_node(FrameGraph*fg, const PassNode &node, VkCommandBuf
 
 				// TODO: Would there every be a good reason to avoid re-binding every time?
 				vkCmdBindIndexBuffer(cmds, buffer->buffer, ibo_start, idx_type_to_vk(mesh->geom.idx_type));
-				vkCmdDrawIndexed(cmds, mesh->geom.idx_count, cmd.instance_count, 0, 0, cmd.mesh.id - 1);
+				vkCmdDrawIndexed(cmds, mesh->geom.idx_count, cmd.instance_count, 0, 0, cmd.first_instance);
 				break;
 			}
 			case Custom: {

@@ -1876,13 +1876,21 @@ VkDescriptorSetLayout generate_per_frame_descriptor_set_layout(ev2::GfxContext *
 			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			.descriptorCount = 1,
 			.stageFlags = VK_SHADER_STAGE_ALL,
+		},
+		VkDescriptorSetLayoutBinding{
+			.binding = EV2_MATERIAL_BINDING,
+			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			.descriptorCount = 1,
+			.stageFlags = VK_SHADER_STAGE_ALL,
 		}
 	};
-	VkDescriptorBindingFlags binding_flags[] = {
-		VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
-	};
 
-	constexpr uint32_t count = sizeof(bindings)/sizeof(bindings[0]); 
+	constexpr uint32_t count = sizeof(bindings)/sizeof(bindings[0]);
+
+	// One entry per binding: pBindingFlags is read for bindingCount entries
+	VkDescriptorBindingFlags binding_flags[count];
+	for (uint32_t i = 0; i < count; ++i)
+		binding_flags[i] = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
 	
 	VkDescriptorSetLayoutBindingFlagsCreateInfo flag_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,

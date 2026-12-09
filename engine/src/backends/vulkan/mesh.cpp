@@ -44,10 +44,11 @@ static bool validate_geometry(const MeshGeometry *geom)
 	return true;
 }
 
-MeshID create_mesh(GfxContext *ctx, const MeshGeometry *geom)
+// @brief Fill out the CPU-side data for a mesh
+static bool init_mesh_cpu(Mesh *out, const MeshGeometry *geom)
 {
 	if (!validate_geometry(geom))
-		return EV2_NULL_HANDLE(Mesh);
+		return false;
 
 	size_t idx_size_bytes = (size_t)geom->idx_count * 
 		(size_t)get_idx_type_size(geom->idx_type);
@@ -69,32 +70,57 @@ MeshID create_mesh(GfxContext *ctx, const MeshGeometry *geom)
 	memcpy(vtx_data, geom->vtx_data, vtx_size_bytes);
 	memcpy(idx_data, geom->idx_data, idx_size_bytes);
 
-	Mesh mesh = {
+	*out = Mesh{
 		.geom = *geom
 	};
 
-	mesh.geom.vtx_size = vtx_size;
-	mesh.geom.vtx_align = vtx_align;
-	mesh.geom.vtx_data = vtx_data;
-	mesh.geom.idx_data = idx_data;
+	out->geom.vtx_size = vtx_size;
+	out->geom.vtx_align = vtx_align;
+	out->geom.vtx_data = vtx_data;
+	out->geom.idx_data = idx_data;
+
+	return true;
+}
+
+// @brief Free both the cpu resource and gpu buffer
+static void free_mesh(GfxContext *ctx, Mesh *mesh)
+{
+	::operator delete (mesh->geom.vtx_data, std::align_val_t{mesh->geom.vtx_align});
+	::operator delete[] (mesh->geom.idx_data, std::align_val_t{get_idx_type_align(mesh->geom.idx_type)});
+
+	if (mesh->buffer.is_valid())
+		ev2::destroy_buffer(ctx, mesh->buffer);
+
+	*mesh = Mesh{};
+}
+
+MeshID create_mesh(GfxContext *ctx, const MeshGeometry *geom)
+{
+	Mesh mesh;
+	if (!init_mesh_cpu(&mesh, geom))
+		return EV2_NULL_HANDLE(Mesh);
 
 	MeshID id = ctx->emplace_mesh(std::move(mesh));
-	uint32_t gpu_idx = ctx->mesh_info.add(MeshInfoGPU{});
-	assert(gpu_idx + 1 == id.id);
+	// use the default mesh on the gpu until this is actually loaded. 
+	
+	MeshInfoGPU info = ctx->mesh_info.data[0];
+	
+	ctx->mesh_info.place(id.id, info);
 
 	return id;
 }
 
 void destroy_mesh(GfxContext *ctx, MeshID id)
 {
-	Mesh *mesh = ctx->get_mesh(id);
-	::operator delete (mesh->geom.vtx_data, std::align_val_t{mesh->geom.vtx_align});
-	::operator delete[] (mesh->geom.idx_data, std::align_val_t{get_idx_type_align(mesh->geom.idx_type)});
-
-	ev2::destroy_buffer(ctx, mesh->buffer);
+	free_mesh(ctx, ctx->get_mesh(id));
 
 	ctx->mesh_pool->deallocate(to_pool_id(id));
-	ctx->mesh_info.remove(id.id - 1);
+	ctx->mesh_info.place(id.id, ctx->mesh_info.data[0]);
+}
+
+Mesh *get_mesh_or_default(GfxContext *ctx, MeshID id)
+{
+	return id.is_valid() ? ctx->get_mesh(id) : &ctx->default_mesh;
 }
 
 static void fill_gpu_hdr(MeshBufferHeaderGPU *hdr, const Mesh* mesh)
@@ -106,15 +132,8 @@ static void fill_gpu_hdr(MeshBufferHeaderGPU *hdr, const Mesh* mesh)
 	memcpy(hdr->uv_offset, mesh->geom.uv_offset, sizeof(hdr->uv_offset));
 }
 
-Result mesh_ensure_loaded_gpu(GfxContext *ctx, MeshID mesh_id)
+static void upload_mesh_gpu(GfxContext *ctx, Mesh *mesh, uint32_t gpu_idx)
 {
-	Mesh *mesh = ctx->get_mesh(mesh_id);
-
-	// For now, just create buffers owned by the mesh 
-	if (mesh->buffer.is_valid()) {
-		return SUCCESS;
-	}
-
 	// TODO: if an upload is required, have this run asychronously
 
 	size_t hdr_start = 0, vbo_start, ibo_start;
@@ -132,7 +151,7 @@ Result mesh_ensure_loaded_gpu(GfxContext *ctx, MeshID mesh_id)
 	glm::vec3 extent = glm::make_vec3(mesh->geom.pos_extent);
 	glm::vec3 offset = glm::make_vec3(mesh->geom.pos_offset);
 
-	ctx->mesh_info.set(mesh_id.id - 1, MeshInfoGPU{
+	ctx->mesh_info.place(gpu_idx, MeshInfoGPU{
 		.pos_extent = {extent.x, extent.y, extent.z},
 		.first_index = 0,
 		.pos_offset = {offset.x, offset.y, offset.z},
@@ -162,8 +181,81 @@ Result mesh_ensure_loaded_gpu(GfxContext *ctx, MeshID mesh_id)
 	};
 
 	ev2::commit_buffer_uploads(ctx, uc, mesh->buffer, &up, 1);
+}
+
+Result mesh_ensure_loaded_gpu(GfxContext *ctx, MeshID mesh_id)
+{
+	if (!mesh_id.is_valid())
+		return SUCCESS;
+
+	Mesh *mesh = ctx->get_mesh(mesh_id);
+
+	// For now, just create buffers owned by the mesh
+	if (!mesh->buffer.is_valid())
+		upload_mesh_gpu(ctx, mesh, mesh_id.id);
 
 	return SUCCESS;
+}
+
+//------------------------------------------------------------------------------
+// Default mesh is a unit cube centered at the origin
+
+Result create_default_mesh(GfxContext *ctx)
+{
+	struct Face { glm::vec3 n, u, v; }; // u x v == n
+	const Face faces[6] = {
+		{{ 1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+		{{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
+		{{ 0, 1, 0}, {0, 0, 1}, {1, 0, 0}},
+		{{ 0,-1, 0}, {1, 0, 0}, {0, 0, 1}},
+		{{ 0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+		{{ 0, 0,-1}, {0, 1, 0}, {1, 0, 0}},
+	};
+	const glm::vec2 corners[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+
+	VertexPNUV32f verts[24];
+	uint16_t indices[36];
+
+	for (uint32_t f = 0; f < 6; ++f) {
+		const Face &F = faces[f];
+
+		for (uint32_t c = 0; c < 4; ++c) {
+			glm::vec2 uv = corners[c];
+			glm::vec3 p = 0.5f * F.n + (uv.x - 0.5f) * F.u + (uv.y - 0.5f) * F.v;
+
+			VertexPNUV32f &vtx = verts[4 * f + c];
+			memcpy(vtx.position, &p, sizeof(vtx.position));
+			memcpy(vtx.normal, &F.n, sizeof(vtx.normal));
+			memcpy(vtx.uv, &uv, sizeof(vtx.uv));
+		}
+
+		const uint16_t base = (uint16_t)(4 * f);
+		const uint16_t quad[6] = {0, 1, 2, 0, 2, 3};
+		for (uint32_t i = 0; i < 6; ++i)
+			indices[6 * f + i] = base + quad[i];
+	}
+
+	MeshGeometry geom = {
+		.vtx_format = VERTEX_FORMAT_PNUV32F,
+		.vtx_count = 24,
+		.vtx_data = verts,
+		.idx_type = INDEX_TYPE_UINT16,
+		.idx_count = 36,
+		.idx_data = indices,
+	};
+
+	if (!init_mesh_cpu(&ctx->default_mesh, &geom))
+		return set_error(ev2::EINIT_FAILED, "Failed to create default mesh");
+
+	upload_mesh_gpu(ctx, &ctx->default_mesh, 0);
+
+	return SUCCESS;
+}
+
+void destroy_default_mesh(GfxContext *ctx)
+{
+	if (ctx->default_mesh.geom.vtx_data)
+		free_mesh(ctx, &ctx->default_mesh);
 }
 
 }

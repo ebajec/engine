@@ -18,6 +18,7 @@
 #define EV2_FRAME_INFO_BINDING 0
 #define EV2_MESH_INFO_BINDING 1
 #define EV2_TRANSFORM_BINDING 2
+#define EV2_MATERIAL_BINDING 3
 #define EV2_PER_PASS_UBO_BINDING 0
 
 namespace ev2 {
@@ -221,6 +222,7 @@ struct CmdUseImage{
 };
 struct CmdDrawMesh{
 	MeshID mesh;
+	uint32_t first_instance;
 	uint32_t instance_count;
 };
 struct CmdCustom{
@@ -283,7 +285,7 @@ struct Command {
 	COMMAND_UNION_CONVERSION(Custom, custom)
 };
 
-static inline View view_data_from_matrices(float view[], float proj[])
+static inline View view_data_from_matrices(const float view[], const float proj[])
 {
 	glm::mat4 view_mat = view ? glm::make_mat4(view) : glm::mat4(1.f);
 	glm::mat4 proj_mat = proj ? glm::make_mat4(proj) : glm::mat4(1.f);

@@ -361,14 +361,14 @@ void get_render_target_images(RenderTargetID handle,
 		*depth = target->depth_img;
 }
 
-ViewID create_view(GfxContext *ctx, float view[], float proj[])
+ViewID create_view(GfxContext *ctx, const float view[], const float proj[])
 {
 	View data = view_data_from_matrices(view, proj);
 
 	return ctx->emplace_view(std::move(data));
 }
 
-void update_view(GfxContext *ctx, ViewID handle, float view[], float proj[])
+void update_view(GfxContext *ctx, ViewID handle, const float view[], const float proj[])
 {
 	View *data = ctx->view_pool->get_checked(to_pool_id(handle));
 
@@ -385,14 +385,14 @@ void destroy_view(GfxContext *ctx, ViewID handle)
 	ctx->view_pool->deallocate(to_pool_id(handle));
 }
 
-TransformID create_transform(GfxContext *ctx, float T[])
+TransformID create_transform(GfxContext *ctx, const float T[])
 {
 	glm::mat4 mat = glm::make_mat4(T);
 	uint32_t id = ctx->transforms_gpu.add(mat);
 	return TransformID{.id = id, .gen = 0};
 }
 
-void update_transform(GfxContext *ctx, TransformID id, float T[])
+void update_transform(GfxContext *ctx, TransformID id, const float T[])
 {
 	glm::mat4 mat = glm::make_mat4(T);
 	ctx->transforms_gpu.set(id.id, mat);
@@ -799,10 +799,9 @@ void cmd_draw_indirect(PassID pass_id, BufferID buf_id, size_t offset, uint32_t 
 	});
 }
 
-void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t instance_count)
+void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t first_instance, uint32_t instance_count)
 {
 	assert(pass_id.is_valid());
-	assert(mesh.is_valid());
 
 	UserPass *pass = EV2_TYPE_PTR_CAST(UserPass, pass_id);
 
@@ -810,6 +809,7 @@ void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t instance_count)
 
 	pass->node.usr_commands.push_back(CmdDrawMesh{
 		.mesh = mesh,
+		.first_instance = first_instance,
 		.instance_count = instance_count,
 	});
 }
@@ -955,7 +955,10 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 {
 	FrameGraph *fg = frame->frame_graph.get();
 	
-	VkDescriptorBufferInfo mesh_info_buffer_info, transform_buffer_info;
+	VkDescriptorBufferInfo 
+		mesh_info_buffer_info,
+		transform_buffer_info, 
+		material_buffer_info;
 	std::vector<VkWriteDescriptorSet> writes;
 	writes.reserve(8);
 
@@ -992,6 +995,24 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 			.descriptorCount = 1,
 			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
 			.pBufferInfo = &transform_buffer_info,
+		});
+	}
+
+	if (ctx->material_info.buffer.is_valid()) {
+		material_buffer_info = {
+			.buffer = ctx->get_buffer(ctx->material_info.buffer)->buffer,
+			.offset = 0,
+			.range = ctx->material_info.size()
+		};
+
+		writes.push_back(VkWriteDescriptorSet{
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			.dstSet = frame->descriptor_set,
+			.dstBinding = EV2_MATERIAL_BINDING,
+			.dstArrayElement = 0,
+			.descriptorCount = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+			.pBufferInfo = &material_buffer_info,
 		});
 	}
 
@@ -1052,7 +1073,7 @@ ev2::Result end_frame(GfxContext *ctx)
 	frame->gpu_pass_info.update(ctx);
 	ctx->mesh_info.update(ctx);
 	ctx->transforms_gpu.update(ctx);
-	//flush_uploads(ctx);
+	ctx->material_info.update(ctx);
 
 	for (std::unique_ptr<UploadPool2> &pool : ctx->upload_pools) {
 		result = pool->flush(frame->frame_graph.get());

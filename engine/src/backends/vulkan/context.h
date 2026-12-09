@@ -71,6 +71,7 @@ MAKE_POOL_ID_CONVERSION(Texture)
 MAKE_POOL_ID_CONVERSION(Bindings)
 MAKE_POOL_ID_CONVERSION(View)
 MAKE_POOL_ID_CONVERSION(Mesh)
+MAKE_POOL_ID_CONVERSION(Material)
 
 //------------------------------------------------------------------------------
 // Misc Vulkan support
@@ -336,12 +337,22 @@ struct GfxContext
 	std::unique_ptr<Pool<Bindings>> bindings_pool;
 	std::unique_ptr<Pool<View>> view_pool;
 	std::unique_ptr<Pool<Mesh>> mesh_pool;
+	std::unique_ptr<Pool<Material>> material_pool;
 
 	DeferredDeleteQueue deferred_delete;
 
 	// Special GPU Resources
+	//
+	// mesh_info and material_info are indexed by pool slot (MeshID.id,
+	// MaterialID.id). Slot 0 holds a default.
 	GPUPool<glm::mat4> transforms_gpu;
 	GPUPool<MeshInfoGPU> mesh_info;
+	GPUPool<MaterialGPU> material_info;
+
+	// 1x1 white texture.  User-create textures are replaced with this when deleted.
+	Texture default_texture{};
+	// Unit cube in mesh_info[0]. A null MeshID draws this.
+	Mesh default_mesh{};
 
 	// defaults to identity matrix
 	ViewID default_view;
@@ -381,6 +392,7 @@ struct GfxContext
 	MAKE_VERSIONED_HANDLE_ACCESS(Bindings, bindings);
 	MAKE_VERSIONED_HANDLE_ACCESS(View, view);
 	MAKE_VERSIONED_HANDLE_ACCESS(Mesh, mesh);
+	MAKE_VERSIONED_HANDLE_ACCESS(Material, material);
 
 	MAKE_ASSET_HANDLE_ACCESS(GfxPipeline, gfx_pipeline);
 	MAKE_ASSET_HANDLE_ACCESS(ComputePipeline, compute_pipeline);

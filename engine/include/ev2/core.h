@@ -245,6 +245,11 @@ const char *get_image_name(GfxContext *ctx, ImageID img);
 
 TextureID create_texture(GfxContext *ctx, ImageID img, TextureFilter filter,
 						 uint32_t level = 0, uint32_t layer = 0);
+#ifdef EV2_BACKEND_VULKAN
+TextureID create_texture(GfxContext *ctx, ImageID img, const VkSamplerCreateInfo *info,
+						 uint32_t level = 0, uint32_t layer = 0);
+#endif
+
 void destroy_texture(GfxContext *ctx, TextureID tex);
 uint32_t get_bindless_handle(GfxContext *ctx, TextureID h);
 ImageID get_backing_image(GfxContext *ctx, TextureID h);
@@ -316,6 +321,18 @@ struct MeshGeometry
 
 MeshID create_mesh(GfxContext *ctx, const MeshGeometry *geom);
 void destroy_mesh(GfxContext *ctx, MeshID mesh);
+
+//------------------------------------------------------------------------------
+// Material
+
+struct MaterialInfo
+{
+	float base_color_factor[4] = {1,1,1,1};
+	ev2::TextureID base_color_tex;
+};
+
+MaterialID create_material(GfxContext *ctx, const MaterialInfo *info); 
+void destroy_material(GfxContext *ctx, MaterialID material);
 
 //------------------------------------------------------------------------------
 //
@@ -493,12 +510,14 @@ void get_render_target_images(RenderTargetID target,
 Result begin_frame(GfxContext *ctx);
 Result end_frame(GfxContext *ctx);
 
-ViewID create_view(GfxContext *ctx, float view[], float proj[]);
-void update_view(GfxContext *ctx, ViewID id, float view[], float proj[]);
+ViewID create_view(GfxContext *ctx, const float view[], const float proj[]);
+void update_view(GfxContext *ctx, ViewID id, const float view[], const float proj[]);
 void destroy_view(GfxContext *ctx, ViewID id);
 
-TransformID create_transform(GfxContext *ctx, float T[]);
-void update_transform(GfxContext *ctx, TransformID id, float T[]);
+constexpr TransformID TRANSFORM_IDENTITY = {};
+
+TransformID create_transform(GfxContext *ctx, const float T[]);
+void update_transform(GfxContext *ctx, TransformID id, const float T[]);
 void destroy_transform(GfxContext *ctx, TransformID id);
 
 struct Rect
@@ -561,10 +580,10 @@ void cmd_push_constant(PassID pass_id, GfxPipelineID pipeline_id,
 void cmd_push_constant(PassID pass_id, ComputePipelineID pipeline_id, 
 					   uint32_t offset, uint32_t size, void *data);
 
-// @brief Draw index given by base instance.
-// @param transform - optional; transform id visible to all instances 
-// @param material - optional; material id visible to all instances 
-void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t instance_count);
+// @brief Draw instance_count instances of mesh, starting at first_instance
+// (gl_InstanceIndex = first_instance + i). A null MeshID draws the default
+// unit cube.
+void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t first_instance, uint32_t instance_count);
 
 void cmd_custom(PassID pass_id, std::function<void(VkCommandBuffer)>&& callback);
 };

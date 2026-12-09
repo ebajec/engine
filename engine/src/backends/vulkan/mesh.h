@@ -105,6 +105,14 @@ struct Mesh {
 
 extern Result mesh_ensure_loaded_gpu(GfxContext *ctx, MeshID mesh);
 
+// @brief The mesh for id, or ctx->default_mesh (a unit cube) for the null id.
+Mesh *get_mesh_or_default(GfxContext *ctx, MeshID id);
+
+// Creates ctx->default_mesh and uploads it to mesh_info[0].
+// Requires an upload pool.
+Result create_default_mesh(GfxContext *ctx);
+void destroy_default_mesh(GfxContext *ctx);
+
 }
 
 #endif

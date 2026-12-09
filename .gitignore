@@ -16,3 +16,5 @@ samples/hopf/
 perf.*
 
 
+
+samples/mesh_viewer/resource/models/
