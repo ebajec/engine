@@ -191,7 +191,7 @@ static inline void plot_frame_times(float delta)
 		ImGuiWindowFlags_NoSavedSettings;
 
 	if (ImGui::CollapsingHeader("Frame times")) {
-		if (ImPlot::BeginPlot("Frame times (ms)",ImVec2(200,200))) {
+		if (ImPlot::BeginPlot("Frame times (ms)",ImVec2(-1,200))) {
 			ImPlot::SetupAxesLimits(
 				(double)times[scroll],
 				(double)times[scroll ? scroll - 1 : samples - 1],

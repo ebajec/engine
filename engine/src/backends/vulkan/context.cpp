@@ -550,6 +550,7 @@ static ev2::Result create_physical_device(ev2::GfxContext *ctx,
 	X(features12, timelineSemaphore,                                 true)  \
 	X(features12, bufferDeviceAddress,                               true)  \
 	X(features12, bufferDeviceAddressCaptureReplay,                  false) \
+	X(features12, shaderSampledImageArrayNonUniformIndexing,         false) \
 	X(features13, shaderDemoteToHelperInvocation,                    false) \
 	X(features13, synchronization2,                                  true)  \
 	X(features13, dynamicRendering,                                  true)  \

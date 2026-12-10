@@ -724,7 +724,7 @@ struct ModelLoadContext
 		M = T * M;
 
 		if (node->mesh) {
-			ev2::TransformID transform = ev2::create_transform(gfx, glm::value_ptr(T));
+			ev2::TransformID transform = ev2::create_transform(gfx, glm::value_ptr(M));
 			model->transforms.emplace_back(transform);
 			result = load_mesh(node->mesh, transform);
 			if (result != ev2::SUCCESS)
@@ -948,31 +948,6 @@ void MeshViewer::generate_objects()
 	}
 
 	scene->prepare_draws();
-
-	//if (rd.objects.is_valid()) {
-	//	ev2::destroy_buffer(ctx, rd.objects);
-	//}
-
-	//size_t bytes = sizeof(DrawInstanceGPU) * count;
-
-	//rd.objects = ev2::create_buffer(ctx, bytes,
-	//	ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT); 
-
-	//uint32_t tex_handle = ev2::get_bindless_handle(ctx, rd.tex);
-
-	//ev2::UploadContext uc = ev2::begin_upload(ctx, bytes, alignof(DrawInstanceGPU));
-	//DrawInstanceGPU *objects = (DrawInstanceGPU*)uc.ptr;
-
-	//for (int i = 0; i < count; ++i) {
-	//	objects[i] = DrawInstanceGPU{
-	//		.mesh_id = rd.mesh.id,
-	//		.material_id = rd.material.id,
-	//		.loc_transform_id = ev2::TRANSFORM_IDENTITY.id,
-	//		.world_transform_id = transforms[i].id,
-	//	};
-	//}
-
-	//ev2::commit_buffer_uploads(ctx, uc, rd.objects, {.size = bytes});
 }
 
 void MeshViewer::render()
