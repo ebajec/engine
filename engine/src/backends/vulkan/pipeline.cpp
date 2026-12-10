@@ -845,6 +845,8 @@ static ev2::Result initialize_gfx_pipeline_vk_pipeline(
     	.rasterizerDiscardEnable = VK_FALSE,
     	.polygonMode = VK_POLYGON_MODE_FILL,
     	.cullMode = VK_CULL_MODE_BACK_BIT,
+		// CCW in y-up clip space. Correct only because the frame graph sets a
+		// negative viewport height; see fg_record_gfx_pass_begin.
     	.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
     	.depthBiasEnable = VK_FALSE,
     	.depthBiasConstantFactor = 0.0f, // Optional

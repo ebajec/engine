@@ -180,7 +180,7 @@ static void ico_sphere_mesh(
 			 ev2::VertexPNUV32f vtx = {
 				.position = {V.x, V.y, V.z},
 				.normal = {V.x, V.y, V.z},
-				.uv = {(PIf + atan2f(V.y, V.x))/TWOPIf, (0.5f * PIf + atan2f(V.z, fabsf(V.x)))/PIf}
+				.uv = {(PIf + atan2f(V.y, V.x))/TWOPIf, (0.5f * PIf - atan2f(V.z, fabsf(V.x)))/PIf}
 			};
 			
 	  		vertices[vidx++] = cvt_vtx_pnuv32f_pnuv16(
@@ -237,6 +237,9 @@ struct Model
 	std::vector<ev2::TextureID> textures;
 	std::vector<ev2::MaterialID> materials;
 	std::vector<ev2::TransformID> transforms;
+
+	// Bounding radius about the model origin in the original units
+	float radius = 1.f;
 
 	static void destroy(ev2::GfxContext *ctx, Model *model)
 	{
@@ -415,7 +418,7 @@ struct MeshViewer
 	int instance_count = 1024;
 	int ico_subdivs = 1;
 	float sigma_scale = 0.1f;
-	float mu_scale = 0.2f;
+	float mu_scale = 0.5f;
 
 	const char *mesh_path = nullptr;
 
@@ -543,6 +546,8 @@ struct ModelLoadContext
 
 	std::string gltf_dir;
 
+	float max_radius = 0.f;
+
 	ModelLoadContext(Model *in_model, ev2::GfxContext *in_gfx, const std::string_view in_gltf_dir) :
 		model(in_model), gfx(in_gfx), gltf_dir(in_gltf_dir)
 	{
@@ -580,8 +585,6 @@ struct ModelLoadContext
 		int w, h, c;
 		stbi_uc *rgba = nullptr;
 
-		stbi_set_flip_vertically_on_load_thread(0);
-
 		if (img && img->buffer_view) {
 			rgba = stbi_load_from_memory(cgltf_buffer_view_data(img->buffer_view), 
 				img->buffer_view->size, &w, &h, &c, STBI_rgb_alpha);
@@ -594,8 +597,6 @@ struct ModelLoadContext
 			if (!rgba)
 				log_error("Failed to load image: %s", fullpath.c_str());
 		}
-
-		stbi_set_flip_vertically_on_load_thread(1);
 
 		if (!rgba)
 			return {};
@@ -695,6 +696,14 @@ struct ModelLoadContext
 	ev2::Result load_mesh(const cgltf_mesh *mesh, ev2::TransformID transform) {
 		for (size_t i = 0; i < mesh->primitives_count; ++i) {
 			const cgltf_primitive *prim = &mesh->primitives[i];
+
+			const cgltf_accessor *pos = cgltf_find_accessor(prim, cgltf_attribute_type_position, 0);
+			if (pos && pos->has_min && pos->has_max) {
+				glm::vec3 extent = glm::max(
+					glm::abs(glm::make_vec3(pos->min)), glm::abs(glm::make_vec3(pos->max)));
+				max_radius = std::max(max_radius, glm::length(extent));
+			}
+
 			ev2::MeshID mesh = get_mesh(prim);
 			if (!mesh.is_valid())
 				return ev2::ELOAD_FAILED;
@@ -776,6 +785,9 @@ Model *load_gltf(ev2::GfxContext *ctx, const cgltf_data *data, const std::string
 				goto failure;
 		}
 	}
+
+	if (loader.max_radius > 0.f)
+		model->radius = loader.max_radius;
 
 	return model;
 failure:
@@ -937,7 +949,7 @@ void MeshViewer::generate_objects()
 	transforms.resize(count);
 	for (int i = 0; i < count; ++i) {
 		glm::vec3 c = randvec(); 
-		float scale = abs_gaussianf(mu_scale, sigma_scale);
+		float scale = abs_gaussianf(mu_scale, sigma_scale) / model->radius;
 		glm::mat3 T = scale*random_frame();
 
 		glm::mat4 M = glm::mat4(T);
@@ -982,10 +994,10 @@ int MeshViewer::update()
 			return result;
 		generate_objects();
 	}
-	if (ImGui::SliderFloat("sigma_scale", &sigma_scale, 0, 0.1)) {
+	if (ImGui::SliderFloat("sigma_scale", &sigma_scale, 0, 1)) {
 		generate_objects();
 	}
-	if (ImGui::SliderFloat("mu_scale", &mu_scale, 0, 0.2)) {
+	if (ImGui::SliderFloat("mu_scale", &mu_scale, 0, 2)) {
 		generate_objects();
 	}
 	ImGui::End();

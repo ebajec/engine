@@ -16,7 +16,7 @@ struct BoundaryEditor : public ev2::ImageViewer
 		uint32_t x, uint32_t y,
 		uint32_t w, uint32_t h,
 		const char *name = nullptr
-	) : ev2::ImageViewer(x, y, w, h, 0, "core://pipeline/screen_quad.yaml", name)
+	) : ev2::ImageViewer(x, y, w, h, 0, "core://pipeline/grid_view.yaml", name)
 	{
 		ev2::GfxContext *ctx = ev2::editor::ctx();
 

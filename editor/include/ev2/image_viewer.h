@@ -71,6 +71,7 @@ public:
 
 	ev2::GfxPipelineID get_pipeline() const { return rd.pipeline; }
 	ev2::ImageID get_image() const { return image; }
+	// Cursor position as a uv starting from (0,0) inthe bottom left.
 	glm::vec2 get_grid_cursor_pos();
 
 	// Render into the underlying viewport's target, clearing old values

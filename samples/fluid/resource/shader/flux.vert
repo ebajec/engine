@@ -90,6 +90,9 @@ void main()
 	float arrow_w = 2*w;
 	float arrow_h = 1.33*arrow_w * sign(v);
 
+	if (h < 0.f)
+		X = -X;
+
 	vec2 pos;
 	switch (gl_VertexIndex) 
 	{

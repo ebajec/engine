@@ -2,6 +2,6 @@ shaders:
   vert: core://shader/screen_quad2.vert
   frag: core://shader/texture_viewer.frag
 states:
-  cull: front
+  cull: back
   depth_test: less_equal
   blend: opaque

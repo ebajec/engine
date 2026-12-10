@@ -893,11 +893,14 @@ static void fg_record_gfx_pass_begin(FrameGraph*fg, const PassNode &node, VkComm
 
 	vkCmdBeginRendering(cmds, &rendering_info);
 
+	// negative viewport height so +y is up in clip space 
+	const float viewport_h = (float)std::min(render_pass->viewport.h, target->h);
+
 	VkViewport viewport{};
     viewport.x = 0.0f;
-    viewport.y = 0.0f;
+    viewport.y = viewport_h;
     viewport.width = (float)std::min(render_pass->viewport.w, target->w);
-    viewport.height = (float)std::min(render_pass->viewport.h, target->h);
+    viewport.height = -viewport_h;
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
     vkCmdSetViewport(cmds, 0, 1, &viewport);

@@ -2,6 +2,6 @@ shaders:
   vert: globe://shader/globe_tile.vert
   frag: globe://shader/globe_tile.frag
 states:
-  cull: front
+  cull: back
   depth_test: less_equal
   blend: opaque

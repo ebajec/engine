@@ -255,7 +255,8 @@ int AudioViz::initialize(int argc, char **argv)
 	if (result)
 		return result;
 
-	main_panel = ev2::editor::open_image_viewer(sim->swap_img[1], "Simulation", nullptr);
+	main_panel = ev2::editor::open_image_viewer(sim->swap_img[1], "Simulation",
+		"core://pipeline/grid_view.yaml");
 	if (!main_panel)
 		return ev2::EUNKNOWN;
 	main_panel->set_closable(false);

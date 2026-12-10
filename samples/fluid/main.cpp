@@ -517,8 +517,8 @@ int FluidApp::initialize(int argc, char **argv)
 
 	// Not auto rendered: this sample records its own pass into the panel's
 	// target so it can draw particles and debug geometry over the image.
-	main_panel = ev2::editor::open_image_viewer(sim->lap_p_img, "Interactive Simulation",
-		"core://pipeline/screen_quad.yaml", false);
+	main_panel = ev2::editor::open_image_viewer(sim->fill_mask_img, "Interactive Simulation",
+		"core://pipeline/grid_view.yaml", false);
 	if (!main_panel)
 		return ev2::EUNKNOWN;
 	main_panel->set_closable(false);

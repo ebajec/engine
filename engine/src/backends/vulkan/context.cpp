@@ -11,8 +11,6 @@
 
 #include "upload_pool2.h"
 
-#include "stb_image.h"
-
 #include <cstdarg>
 #include <csignal>
 #include <format>
@@ -1690,8 +1688,6 @@ GfxContext *create_context_for_vulkan(const GfxContextVulkanInfo &params)
 		);
 		return nullptr;
 	}
-
-	stbi_set_flip_vertically_on_load(true);
 
 	GfxContext *ctx = new GfxContext{};
 	ctx->surface = params.surface;

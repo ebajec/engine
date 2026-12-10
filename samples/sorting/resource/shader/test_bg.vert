@@ -25,7 +25,7 @@ void main()
 	if (gl_VertexIndex < 3) {
 		pos = w*corners_ccw[gl_VertexIndex];
 	} else {
-		pos = w*corners_ccw[gl_VertexIndex - 1];
+		pos = w*corners_ccw[(gl_VertexIndex - 1) & 3];
 	}
 
 	out_pos = pos;

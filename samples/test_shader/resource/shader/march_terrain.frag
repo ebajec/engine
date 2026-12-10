@@ -182,7 +182,9 @@ vec3 map(vec3 o, vec3 dir)
 void main()
 {
 	float aspect = max(u_pass.inv_resolution.x, u_pass.inv_resolution.y);
-	vec2 screen = (gl_FragCoord.xy - u_pass.resolution / 2) * aspect;
+	vec2 screen = vec2(
+		gl_FragCoord.x - 0.5 * u_pass.resolution.x,
+		0.5 * u_pass.resolution.y - gl_FragCoord.y) * aspect;
 
 	vec3 o = u_pass.center;
 	vec3 dir = normalize(vec3(screen, -1) * mat3(u_pass.v));

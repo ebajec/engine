@@ -26,7 +26,7 @@ void main()
 		texture(u_textures[nonuniformEXT(in_base_color_tex_id)], in_uv) * 
 		in_base_color_factor;
 
-	vec3 n = normalize(cross(dFdx(in_pos), dFdy(in_pos)));
+	vec3 n = normalize(cross(dFdy(in_pos), dFdx(in_pos)));
 	vec3 c = calc_light(base.rgb, n);
 	out_color = vec4(c, 1);
 }

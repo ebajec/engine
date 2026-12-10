@@ -9,11 +9,12 @@ void main()
 {
 	uint id = gl_VertexIndex; 
 
+	// Triangle strip, CCW. uv origin at the top left, as gl_FragCoord.
 	vec4 corners_ccw[4] = {
-		vec4(-1,-1,0,0),
-	 	vec4(1,-1,1,0),
-		vec4(-1,1,0,1),
-	 	vec4(1,1,1,1)
+		vec4(-1,-1,0,1),
+	 	vec4(1,-1,1,1),
+		vec4(-1,1,0,0),
+	 	vec4(1,1,1,0)
 	};
 
 	vec2 pos = corners_ccw[id].xy;

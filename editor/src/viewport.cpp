@@ -195,8 +195,8 @@ ev2::Result Viewport::update(int *p_flags)
 				ImGui::ImageWithBg(
 					(ImTextureID)imgui_texture, 
 					content, 
-					ImVec2(0,1), 
-					ImVec2(1,0), 
+					ImVec2(0,0),
+					ImVec2(1,1),
 					ImVec4(0.f,0.f,0.f,0.f), 
 					ImVec4(1.f,1.f,1.f,1.f)
 				);
