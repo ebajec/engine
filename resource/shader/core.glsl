@@ -45,7 +45,8 @@ struct MaterialInfo
 {
 	vec4 base_color_factor;
 	uint base_color_tex;
-	uint pad[3]; // pad to 32 bytes
+	uint metallic_roughness_tex;
+	uint pad[2]; // pad to 32 bytes
 };
 
 struct FrameInfo

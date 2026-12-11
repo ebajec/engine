@@ -329,6 +329,7 @@ struct MaterialInfo
 {
 	float base_color_factor[4] = {1,1,1,1};
 	ev2::TextureID base_color_tex;
+	ev2::TextureID metallic_roughness_tex;
 };
 
 MaterialID create_material(GfxContext *ctx, const MaterialInfo *info); 
@@ -367,7 +368,7 @@ void unload_model(GfxContext *ctx, ModelID id);
 //
 //------------------------------------------------------------------------------
 
-constexpr uint32_t EV2_MAX_BINDLESS_DESCRIPTORS = 1024;
+constexpr uint32_t EV2_MAX_BINDLESS_DESCRIPTORS = (1 << 16);
 
 enum Usage
 {

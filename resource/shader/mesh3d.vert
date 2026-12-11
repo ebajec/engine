@@ -6,8 +6,9 @@
 layout (location = 0) out vec3 out_pos;
 layout (location = 1) out vec2 out_uv;
 layout (location = 2) out vec3 out_normal;
-layout (location = 3) flat out uint out_base_color_tex_id;
-layout (location = 4) flat out vec4 out_base_color_factor;
+layout (location = 3) flat out vec4 out_base_color_factor;
+layout (location = 4) flat out uint out_base_color_tex;
+layout (location = 5) flat out uint out_metallic_roughness_tex;
 
 struct DrawInstance
 {
@@ -54,7 +55,8 @@ void main()
 	out_pos = pos;
 	out_uv = vert.uv;
 	out_normal = normal;
-	out_base_color_tex_id = material.base_color_tex;
+	out_base_color_tex = material.base_color_tex;
+	out_metallic_roughness_tex = material.metallic_roughness_tex;
 	out_base_color_factor = material.base_color_factor;
 
 	gl_Position = u_pass.pv*vec4(pos, 1);

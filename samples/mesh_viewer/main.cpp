@@ -238,7 +238,7 @@ struct Model
 	std::vector<ev2::MaterialID> materials;
 	std::vector<ev2::TransformID> transforms;
 
-	// Bounding radius about the model origin in the original units
+	// Bounding radius about the model origin, after node transforms
 	float radius = 1.f;
 
 	static void destroy(ev2::GfxContext *ctx, Model *model)
@@ -413,6 +413,7 @@ struct MeshViewer
 	std::unique_ptr<Model> model = {};
 	std::unique_ptr<SceneContext> scene;
 
+	ev2::TransformID single_transform;
 	std::vector<ev2::TransformID> transforms;
 
 	int instance_count = 1024;
@@ -428,10 +429,22 @@ struct MeshViewer
 	int update();
 
 	void render();
-	void generate_objects();
+	void generate_random_objects(const Model &model, int count);
+	void generate_single_object(const Model &model);
 	int regen_mesh();
 	int load_model(const char* path);
 };
+
+template<typename VtxType>
+constexpr void quantize_float_16u(VtxType *out, float VtxType:: *attr, 
+								  const float *data, size_t count, float scale, float offset)
+{
+	for (size_t i = 0; i < count; ++i) {
+		out[i].*attr = static_cast<uint16_t>(
+			std::clamp(lroundf(scale * data[i] + offset), 0l, (long)UINT16_MAX)
+		);
+	}
+}
 
 static ev2::MeshID load_primitive(ev2::GfxContext *ctx, const cgltf_primitive *prim)
 {
@@ -450,8 +463,23 @@ static ev2::MeshID load_primitive(ev2::GfxContext *ctx, const cgltf_primitive *p
 	std::vector<float> buf(nverts *3);
 
 	cgltf_accessor_unpack_floats(pos, buf.data(), nverts * 3);
-	for (size_t i = 0; i < nverts; ++i)
+
+	glm::vec3 min(FLT_MAX), max(-FLT_MAX);
+
+	if (pos && pos->has_min && pos->has_max) {
+		min = glm::make_vec3(pos->min);
+		max = glm::make_vec3(pos->max);
+	} else {
+		for (size_t i = 0; i < 3 * nverts; i += 3) {
+			glm::vec3 v = glm::make_vec3(&buf[i]); 
+			min = glm::min(min, v);
+			max = glm::max(max, v);
+		}
+	}
+
+	for (size_t i = 0; i < nverts; ++i) {
 		memcpy(verts[i].position, &buf[3*i], 3 * sizeof(float));
+	}
 
 	if (norm) {
 		cgltf_accessor_unpack_floats(norm, buf.data(), nverts * 3);
@@ -622,6 +650,9 @@ struct ModelLoadContext
 
 	ev2::TextureID load_texture(const cgltf_texture *tex)
 	{
+		if (!tex)
+			return {};
+
 		ev2::ImageID image = get_image(tex->image);
 		if (!image.is_valid())
 			return {};
@@ -679,10 +710,9 @@ struct ModelLoadContext
 		const cgltf_pbr_metallic_roughness &pbr = prim->material->pbr_metallic_roughness; 
 		if (prim->material->has_pbr_metallic_roughness) {
 			memcpy(info.base_color_factor, pbr.base_color_factor, sizeof(info.base_color_factor));
+
 			info.base_color_tex = load_texture(pbr.base_color_texture.texture); 
-			if (!info.base_color_tex.is_valid()) {
-				return {};
-			}
+			info.metallic_roughness_tex = load_texture(pbr.metallic_roughness_texture.texture); 
 		}
 
 		ev2::MaterialID material = ev2::create_material(gfx, &info); 
@@ -693,15 +723,18 @@ struct ModelLoadContext
 		return material;
 	}
 
-	ev2::Result load_mesh(const cgltf_mesh *mesh, ev2::TransformID transform) {
+	// @param M the node's transform, for measuring the model's size
+	ev2::Result load_mesh(const cgltf_mesh *mesh, ev2::TransformID transform, const glm::mat4 &M) {
 		for (size_t i = 0; i < mesh->primitives_count; ++i) {
 			const cgltf_primitive *prim = &mesh->primitives[i];
 
 			const cgltf_accessor *pos = cgltf_find_accessor(prim, cgltf_attribute_type_position, 0);
 			if (pos && pos->has_min && pos->has_max) {
-				glm::vec3 extent = glm::max(
-					glm::abs(glm::make_vec3(pos->min)), glm::abs(glm::make_vec3(pos->max)));
-				max_radius = std::max(max_radius, glm::length(extent));
+				glm::vec3 lo = glm::make_vec3(pos->min), hi = glm::make_vec3(pos->max);
+				for (int c = 0; c < 8; ++c) {
+					glm::vec3 corner(c & 1 ? hi.x : lo.x, c & 2 ? hi.y : lo.y, c & 4 ? hi.z : lo.z);
+					max_radius = std::max(max_radius, glm::length(glm::vec3(M * glm::vec4(corner, 1.f))));
+				}
 			}
 
 			ev2::MeshID mesh = get_mesh(prim);
@@ -735,13 +768,15 @@ struct ModelLoadContext
 		if (node->mesh) {
 			ev2::TransformID transform = ev2::create_transform(gfx, glm::value_ptr(M));
 			model->transforms.emplace_back(transform);
-			result = load_mesh(node->mesh, transform);
+			result = load_mesh(node->mesh, transform, M);
 			if (result != ev2::SUCCESS)
 				return result;
 		}
 
 		for (size_t i = 0; i < node->children_count && result == ev2::SUCCESS; ++i) {
 			result = load_gltf_node(node->children[i], M);
+			if (result != ev2::SUCCESS)
+				return result;
 		}
 		return result;
 	}
@@ -754,10 +789,16 @@ Model *load_gltf(ev2::GfxContext *ctx, const cgltf_data *data, const std::string
 
 	Model *model = new Model{};
 
-	// path is the .gltf file; external resources resolve against its directory
+	// the path is the .gltf file, but the loader wants the parent dir
 	ModelLoadContext loader(model, ctx, fs::path(path).parent_path().string());
 
-	glm::mat4 T_base = glm::mat4(1.f);
+	// rotation so that y-up -> z-up
+	const glm::mat4 T_base = glm::mat4(
+		glm::vec4(1, 0, 0, 0),
+		glm::vec4(0, 0, 1, 0),
+		glm::vec4(0,-1, 0, 0),
+		glm::vec4(0, 0, 0, 1)
+	);
 
 	ev2::Result result = ev2::SUCCESS;
 
@@ -780,7 +821,7 @@ Model *load_gltf(ev2::GfxContext *ctx, const cgltf_data *data, const std::string
 		ev2::TransformID transform = model->transforms.emplace_back(
 			ev2::create_transform(ctx, glm::value_ptr(T_base)));
 		for (cgltf_size i = 0; i < data->meshes_count; ++i) {
-			result = loader.load_mesh(&data->meshes[i], transform);
+			result = loader.load_mesh(&data->meshes[i], transform, T_base);
 			if (result < ev2::SUCCESS)
 				goto failure;
 		}
@@ -879,6 +920,8 @@ int MeshViewer::initialize(int argc, char **argv)
 		}
 	}
 
+	single_transform = ev2::create_transform(ctx, nullptr);
+
 	scene.reset(new SceneContext(ctx));
 	main_camera = std::make_shared<ev2::MotionCamera>(
 		glm::dvec3(0,0,0), glm::dvec3(1,1,1), glm::dvec3(0,0,1));
@@ -897,7 +940,7 @@ int MeshViewer::initialize(int argc, char **argv)
 	if (status < 0)
 		return status;
 
-	generate_objects();
+	generate_single_object(*model);
 
 	return ev2::SUCCESS;
 }
@@ -933,10 +976,17 @@ glm::mat3 random_frame()
 	return glm::mat3(e1, e2, e3);
 }
 
-void MeshViewer::generate_objects()
+void MeshViewer::generate_single_object(const Model &model)
 {
-	int count = instance_count;
+	scene->clear();
+	glm::mat4 T = glm::mat4(10.f/model.radius);
+	ev2::update_transform(ctx, single_transform, glm::value_ptr(T));
+	scene->draw_model(model, single_transform);
+	scene->prepare_draws();
+}
 
+void MeshViewer::generate_random_objects(const Model &model, int count)
+{
 	for (ev2::TransformID transform : transforms)
 		ev2::destroy_transform(ctx, transform);
 
@@ -949,14 +999,14 @@ void MeshViewer::generate_objects()
 	transforms.resize(count);
 	for (int i = 0; i < count; ++i) {
 		glm::vec3 c = randvec(); 
-		float scale = abs_gaussianf(mu_scale, sigma_scale) / model->radius;
+		float scale = abs_gaussianf(mu_scale, sigma_scale) / model.radius;
 		glm::mat3 T = scale*random_frame();
 
 		glm::mat4 M = glm::mat4(T);
 		M[3] = glm::vec4(10.f * randvec(),1);
 
 		transforms[i] = ev2::create_transform(ctx, glm::value_ptr(M));
-		scene->draw_model(*model, transforms[i]);
+		scene->draw_model(model, transforms[i]);
 	}
 
 	scene->prepare_draws();
@@ -985,21 +1035,26 @@ int MeshViewer::update()
 
 	ImGui::Begin("Editor");
 	if (ImGui::SliderInt("Instances", &instance_count, 1, 1000000)) {
-		generate_objects();
+		generate_random_objects(*model, instance_count);
 	}
 	if (ImGui::SliderInt("Subdivisions", &ico_subdivs, 1, 8)) {
 		ico_subdivs = glm::clamp(ico_subdivs, 1, 8);
 		result = regen_mesh();
 		if (result < ev2::SUCCESS)
 			return result;
-		generate_objects();
+		generate_random_objects(*model, instance_count);
 	}
 	if (ImGui::SliderFloat("sigma_scale", &sigma_scale, 0, 1)) {
-		generate_objects();
+		generate_random_objects(*model, instance_count);
 	}
 	if (ImGui::SliderFloat("mu_scale", &mu_scale, 0, 2)) {
-		generate_objects();
+		generate_random_objects(*model, instance_count);
 	}
+
+	if (ImGui::Button("Render single object")) {
+		generate_single_object(*model);
+	}
+
 	ImGui::End();
 
 	ev2::flush_uploads(ctx);

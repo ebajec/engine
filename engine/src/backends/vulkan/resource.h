@@ -303,13 +303,15 @@ struct Texture
 struct Material{
 	float base_color_factor[4];
 	TextureID base_color_tex;
+	TextureID metallic_roughness_tex;
 };
 
 struct alignas(16) MaterialGPU
 {
 	float base_color_factor[4];
 	uint32_t base_color_tex;
-	uint32_t pad[3]; // pad to 32 bytes
+	uint32_t metallic_roughness_tex;
+	uint32_t pad[2]; // pad to 32 bytes
 };
 static_assert(sizeof(MaterialGPU) == 32);
 

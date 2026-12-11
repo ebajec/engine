@@ -486,22 +486,32 @@ void get_texture_dims(GfxContext *ctx, TextureID h_tex, uint32_t *w, uint32_t *h
 //------------------------------------------------------------------------------
 // Materials
 
+static MaterialGPU get_material_gpu(GfxContext *ctx, const Material &material)
+{
+	MaterialGPU gpu_material{
+		.base_color_tex = get_bindless_handle(ctx, material.base_color_tex),
+		.metallic_roughness_tex = get_bindless_handle(ctx, material.metallic_roughness_tex),
+	};
+	memcpy(gpu_material.base_color_factor, material.base_color_factor, 
+		sizeof(material.base_color_factor));
+
+	return gpu_material;
+}
+
 MaterialID create_material(GfxContext *ctx, const MaterialInfo *info) 
 {
 	Material material{
 		.base_color_tex = info->base_color_tex,
+		.metallic_roughness_tex = info->metallic_roughness_tex,
 	};
 
 	memcpy(material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));
 
-	MaterialGPU gpu_material{
-		.base_color_tex = get_bindless_handle(ctx, material.base_color_tex),
-	};
-	memcpy(gpu_material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));
+	MaterialGPU gpu = get_material_gpu(ctx, material);
 
 	// GPU index == pool slot
 	MaterialID id = ctx->emplace_material(std::move(material));
-	ctx->material_info.place(id.id, gpu_material);
+	ctx->material_info.place(id.id, gpu);
 
 	return id;
 }

@@ -387,7 +387,7 @@ void destroy_view(GfxContext *ctx, ViewID handle)
 
 TransformID create_transform(GfxContext *ctx, const float T[])
 {
-	glm::mat4 mat = glm::make_mat4(T);
+	glm::mat4 mat = T ? glm::make_mat4(T) : glm::mat4(1.f);
 	uint32_t id = ctx->transforms_gpu.add(mat);
 	return TransformID{.id = id, .gen = 0};
 }
