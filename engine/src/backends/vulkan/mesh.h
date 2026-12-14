@@ -54,29 +54,6 @@ constexpr VkIndexType idx_type_to_vk(IndexType type)
 		default: return VK_INDEX_TYPE_UINT32;
 	}
 }
-
-constexpr uint32_t get_vtx_type_size(VertexFormat type)
-{
-	switch (type) {
-		case VERTEX_FORMAT_PN32F: return sizeof(VertexPN32f);
-		case VERTEX_FORMAT_PN16: return sizeof(VertexPN16);
-		case VERTEX_FORMAT_PNUV32F: return sizeof(VertexPNUV32f);
-		case VERTEX_FORMAT_PNUV16: return sizeof(VertexPNUV16);
-		case VERTEX_FORMAT_CUSTOM: return 0;
-	}
-}
-
-constexpr uint32_t get_vtx_type_align(VertexFormat type)
-{
-	switch (type) {
-		case VERTEX_FORMAT_PN32F: return alignof(VertexPN32f);
-		case VERTEX_FORMAT_PN16: return alignof(VertexPN16);
-		case VERTEX_FORMAT_PNUV32F: return alignof(VertexPNUV32f);
-		case VERTEX_FORMAT_PNUV16: return alignof(VertexPNUV16);
-		case VERTEX_FORMAT_CUSTOM: return 0;
-	}
-}
-
 struct Mesh {
 	MeshGeometry geom;
 

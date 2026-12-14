@@ -435,83 +435,282 @@ struct MeshViewer
 	int load_model(const char* path);
 };
 
-template<typename VtxType>
-constexpr void quantize_float_16u(VtxType *out, float VtxType:: *attr, 
-								  const float *data, size_t count, float scale, float offset)
+template<typename VtxType, int Dim>
+constexpr void quantize_float_16u(
+	void *out, uint16_t (VtxType:: *attr)[Dim], size_t count,
+	const float *data, const float scale[Dim], const float offset[Dim])
 {
+	VtxType *dst = reinterpret_cast<VtxType*>(out);
 	for (size_t i = 0; i < count; ++i) {
-		out[i].*attr = static_cast<uint16_t>(
-			std::clamp(lroundf(scale * data[i] + offset), 0l, (long)UINT16_MAX)
-		);
+		// TODO: This probably won't auto vectorize (not that it matters really),
+		// but would be interesting to see if this can vectorize well
+		for (unsigned j = 0; j < Dim; ++j)
+			(dst[i].*attr)[j] = quantize16u((data[Dim * i + j] - offset[j]) / scale[j]);
 	}
 }
 
-static ev2::MeshID load_primitive(ev2::GfxContext *ctx, const cgltf_primitive *prim)
+template<typename VtxType, int Dim>
+constexpr void quantize_float_16s(
+	void *out, int16_t (VtxType:: *attr)[Dim], size_t count,
+	const float *data, const float scale[Dim], const float offset[Dim])
 {
-	if (prim->type != cgltf_primitive_type_triangles)
-		return {};
+	VtxType *dst = reinterpret_cast<VtxType*>(out);
+	for (size_t i = 0; i < count; ++i) {
+		// TODO: This probably won't auto vectorize (not that it matters really),
+		// but would be interesting to see if this can vectorize well
+		for (unsigned j = 0; j < Dim; ++j)
+			(dst[i].*attr)[j] = quantize16s((data[Dim * i + j] - offset[j]) / scale[j]);
+	}
+}
 
-	const cgltf_accessor *pos = cgltf_find_accessor(prim, cgltf_attribute_type_position, 0);
-	const cgltf_accessor *norm = cgltf_find_accessor(prim, cgltf_attribute_type_normal, 0);
-	const cgltf_accessor *uv = cgltf_find_accessor(prim, cgltf_attribute_type_texcoord, 0);
+template<typename VtxType, int Dim>
+constexpr void write_floats(
+	void *out, float (VtxType:: *attr)[Dim], size_t count,
+	const float *data, const float scale[Dim], const float offset[Dim])
+{
+	VtxType *dst = reinterpret_cast<VtxType*>(out);
+	for (size_t i = 0; i < count; ++i) {
+		for (unsigned j = 0; j < Dim; ++j)
+			(dst[i].*attr)[j] = (data[Dim * i + j] - offset[j]) / scale[j];
+	}
+}
 
-	if (!pos)
-		return {};
+// @brief For the given data, compute the 'Dim'-dimensional
+// offset and scales so that (x - offset)/scale is in [0,1] for each component
+template<int Dim, float MinScale = 1e-5f>
+constexpr void get_offset_scale(const float *data, size_t count, float offset[Dim], float scale[Dim]) 
+{
+	float min[Dim], max[Dim];
+	std::fill_n(min, Dim, FLT_MAX);
+	std::fill_n(max, Dim, -FLT_MAX);
 
-	size_t nverts = pos->count;
-	std::vector<ev2::VertexPNUV32f> verts(nverts);
-	std::vector<float> buf(nverts *3);
-
-	cgltf_accessor_unpack_floats(pos, buf.data(), nverts * 3);
-
-	glm::vec3 min(FLT_MAX), max(-FLT_MAX);
-
-	if (pos && pos->has_min && pos->has_max) {
-		min = glm::make_vec3(pos->min);
-		max = glm::make_vec3(pos->max);
-	} else {
-		for (size_t i = 0; i < 3 * nverts; i += 3) {
-			glm::vec3 v = glm::make_vec3(&buf[i]); 
-			min = glm::min(min, v);
-			max = glm::max(max, v);
+	for (size_t i = 0; i < count; ++i) {
+		for (int j = 0; j < Dim; ++j) {
+	  		float x = data[Dim * i + j];
+			min[j] = std::min(min[j], x);
+			max[j] = std::max(max[j], x);
 		}
 	}
 
-	for (size_t i = 0; i < nverts; ++i) {
-		memcpy(verts[i].position, &buf[3*i], 3 * sizeof(float));
+	for (int j = 0; j < Dim; ++j) {
+		offset[j] = min[j];
+		scale[j] = std::max(max[j] - min[j], MinScale);
+	}
+}
+
+struct MeshLoader
+{
+	const cgltf_primitive *prim = nullptr;
+	ev2::VertexFormat format;
+
+	size_t nverts;
+
+	glm::vec3 uv_scale{1}, uv_offset{0};
+	glm::vec3 pos_scale{1}, pos_offset{0};
+	std::vector<float> buf;
+
+	std::unique_ptr<void, decltype(&free)> vert_data {nullptr, free};
+	std::vector<uint32_t> indices;
+
+	int intialize(const cgltf_primitive *in_prim, ev2::VertexFormat in_format)
+	{
+		if (!in_prim || in_prim->type != cgltf_primitive_type_triangles)
+			return ev2::ELOAD_FAILED;
+
+		const cgltf_accessor *pos = cgltf_find_accessor(in_prim, cgltf_attribute_type_position, 0);
+
+		if (!pos)
+			return ev2::ELOAD_FAILED;
+
+		prim = in_prim;
+		format = in_format;
+		nverts = pos->count;
+		vert_data.reset(calloc(nverts, ev2::get_vtx_type_size(format)));
+
+		buf.resize(nverts * 3);
+
+		return 0;
 	}
 
-	if (norm) {
-		cgltf_accessor_unpack_floats(norm, buf.data(), nverts * 3);
-		for (size_t i = 0; i < nverts; ++i)
-			memcpy(verts[i].normal, &buf[3*i], 3 * sizeof(float));
+	int load_position() {
+		assert(prim && vert_data && buf.data());
+
+		const cgltf_accessor *pos = cgltf_find_accessor(prim, cgltf_attribute_type_position, 0);
+
+		if (!pos)
+			return ev2::ELOAD_FAILED;
+
+		cgltf_accessor_unpack_floats(pos, buf.data(), nverts * 3);
+
+		get_offset_scale<3>(buf.data(), nverts, 
+			glm::value_ptr(pos_offset), glm::value_ptr(pos_scale));
+
+		const glm::vec3 offset = pos_offset;
+		const glm::vec3 scale = pos_scale;
+
+		switch (format) {
+			case ev2::VERTEX_FORMAT_PN32F:
+				write_floats(vert_data.get(), &ev2::VertexPN32f::position, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PNUV32F:
+				write_floats(vert_data.get(), &ev2::VertexPNUV32f::position, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PN16:
+				quantize_float_16u(vert_data.get(), &ev2::VertexPN16::position, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PNUV16:
+				quantize_float_16u(vert_data.get(), &ev2::VertexPNUV16::position, nverts, 
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			default:
+				break;
+		}
+
+		return 0;
 	}
 
-	if (uv) {
+	int load_uvs() {
+		assert(prim && vert_data && buf.data());
+
+		if (format == ev2::VERTEX_FORMAT_PN16 || format == ev2::VERTEX_FORMAT_PN32F)
+			return ev2::SUCCESS;
+
+		const cgltf_accessor *uv = cgltf_find_accessor(prim, cgltf_attribute_type_texcoord, 0);
+ 		
+		if (!uv)
+			return ev2::SUCCESS;
+
 		cgltf_accessor_unpack_floats(uv, buf.data(), nverts * 2);
-		for (size_t i = 0; i < nverts; ++i)
-			memcpy(verts[i].uv, &buf[2*i], 2 * sizeof(float));
+
+		get_offset_scale<2>(buf.data(), nverts, 
+			glm::value_ptr(uv_offset), glm::value_ptr(uv_scale));
+
+		const glm::vec2 offset = uv_offset;
+		const glm::vec2 scale = uv_scale;
+
+		switch (format) {
+			case ev2::VERTEX_FORMAT_PNUV32F:
+				write_floats(vert_data.get(), &ev2::VertexPNUV32f::uv, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PNUV16:
+				quantize_float_16u(vert_data.get(), &ev2::VertexPNUV16::uv, nverts, 
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PN16:
+			case ev2::VERTEX_FORMAT_PN32F:
+			default:
+				break;
+		}
+
+		return 0;
 	}
 
-	size_t nindex = prim->indices ? prim->indices->count : nverts;
-	std::vector<uint32_t> indices (nindex);
+	int load_normals() {
+		assert(prim && vert_data && buf.data());
 
-	if (prim->indices) {
-		cgltf_accessor_unpack_indices(prim->indices, indices.data(), sizeof(uint32_t), nindex);
-	} else {
-		std::iota(indices.begin(), indices.end(), 0);
+		const cgltf_accessor *nrm = cgltf_find_accessor(prim, cgltf_attribute_type_normal, 0);
+
+		if (!nrm)
+			return ev2::SUCCESS;
+
+		cgltf_accessor_unpack_floats(nrm, buf.data(), nverts * 3);
+
+		glm::vec3 offset = glm::vec3(0,0,0);
+		glm::vec3 scale = glm::vec3(1,1,1);
+
+		switch (format) {
+			case ev2::VERTEX_FORMAT_PN32F:
+				write_floats(vert_data.get(), &ev2::VertexPN32f::normal, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PNUV32F:
+				write_floats(vert_data.get(), &ev2::VertexPNUV32f::normal, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PN16:
+				quantize_float_16s(vert_data.get(), &ev2::VertexPN16::normal, nverts,
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			case ev2::VERTEX_FORMAT_PNUV16:
+				quantize_float_16s(vert_data.get(), &ev2::VertexPNUV16::normal, nverts, 
+					buf.data(), glm::value_ptr(scale), glm::value_ptr(offset));
+				break;
+			default:
+				break;
+		}
+
+		return 0;
+
 	}
 
-	ev2::MeshGeometry geom = {
-		.vtx_format = ev2::VERTEX_FORMAT_PNUV32F,
-		.vtx_count = (uint32_t)nverts,
-		.vtx_data = verts.data(),
-		.idx_type = ev2::INDEX_TYPE_UINT32,
-		.idx_count = (uint32_t)nindex,
-		.idx_data = indices.data(),
-	};
+	int finalize(ev2::MeshGeometry *out)
+	{
+		buf = std::vector<float>();
 
-	return ev2::create_mesh(ctx, &geom);
+		size_t nindex = prim->indices ? prim->indices->count : nverts;
+		indices.resize(nindex);
+
+		if (prim->indices) {
+			cgltf_accessor_unpack_indices(prim->indices, indices.data(), sizeof(uint32_t), nindex);
+		} else {
+			std::iota(indices.begin(), indices.end(), 0);
+		}
+
+		*out = ev2::MeshGeometry{
+			.vtx_format = format,
+			.vtx_count = (uint32_t)nverts,
+			.vtx_data = vert_data.get(),
+			.idx_type = ev2::INDEX_TYPE_UINT32,
+			.idx_count = (uint32_t)nindex,
+			.idx_data = indices.data(),
+		};
+
+		memcpy(out->pos_extent, glm::value_ptr(pos_scale), sizeof(out->pos_extent));
+		memcpy(out->pos_offset, glm::value_ptr(pos_offset), sizeof(out->pos_offset));
+
+		memcpy(out->uv_scale, glm::value_ptr(uv_scale), sizeof(out->uv_scale));
+		memcpy(out->uv_offset, glm::value_ptr(uv_offset), sizeof(out->uv_offset));
+
+		return 0;
+	}
+
+
+	ev2::MeshID load(ev2::GfxContext *ctx, const cgltf_primitive *prim, ev2::VertexFormat format)
+	{
+		int status = intialize(prim, format);
+		if (status < ev2::SUCCESS)
+			return {};
+
+		status = load_position();
+		if (status < ev2::SUCCESS)
+			return {};
+
+		status = load_normals();
+		if (status < ev2::SUCCESS)
+			return {};
+
+		status = load_uvs();
+		if (status < ev2::SUCCESS)
+			return {};
+
+		ev2::MeshGeometry geom;
+
+		status = finalize(&geom);
+		if (status < ev2::SUCCESS)
+			return {};
+
+		return ev2::create_mesh(ctx, &geom);
+	}
+};
+
+static ev2::MeshID load_primitive(ev2::GfxContext *ctx, const cgltf_primitive *prim)
+{
+	MeshLoader loader;
+	return loader.load(ctx, prim, ev2::VERTEX_FORMAT_PNUV16);
 }
 
 static VkFilter gltf_to_vk_filter(cgltf_filter_type f)
@@ -989,8 +1188,6 @@ void MeshViewer::generate_random_objects(const Model &model, int count)
 {
 	for (ev2::TransformID transform : transforms)
 		ev2::destroy_transform(ctx, transform);
-
-	assert(model);
 
 	srand(10);
 
