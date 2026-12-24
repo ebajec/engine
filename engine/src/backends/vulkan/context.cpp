@@ -550,11 +550,12 @@ static ev2::Result create_physical_device(ev2::GfxContext *ctx,
 	X(features12, bufferDeviceAddressCaptureReplay,                  false) \
 	X(features12, shaderSampledImageArrayNonUniformIndexing,         false) \
 	X(features13, shaderDemoteToHelperInvocation,                    false) \
-	X(features13, synchronization2,                                  true)  \
-	X(features13, dynamicRendering,                                  true)  \
+	X(features13, synchronization2,                                  true) \
+	X(features13, dynamicRendering,                                  true) \
 	X(atomicFloat, shaderSharedFloat32AtomicAdd,                     false) \
 	X(atomicFloat2, shaderSharedFloat32AtomicMinMax,                 false) \
-	X(shaderDrawParameters, shaderDrawParameters,                    true)
+	X(shaderDrawParameters, shaderDrawParameters,                    true) \
+	X(unusedAttachments, dynamicRenderingUnusedAttachments,          false)
 
 struct DeviceFeatureChain
 {
@@ -564,6 +565,7 @@ struct DeviceFeatureChain
 	VkPhysicalDeviceShaderAtomicFloatFeaturesEXT atomicFloat;
 	VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT atomicFloat2;
 	VkPhysicalDeviceShaderDrawParametersFeatures shaderDrawParameters;
+	VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT unusedAttachments;
 
 	// Self-referential; initialize in place.
 	DeviceFeatureChain()
@@ -589,7 +591,11 @@ struct DeviceFeatureChain
 			.pNext = &shaderDrawParameters
 		};
 		shaderDrawParameters = {
-			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
+			.pNext = &unusedAttachments
+		};
+		unusedAttachments = {
+			.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_FEATURES_EXT
 		};
 	}
 	DeviceFeatureChain(const DeviceFeatureChain&) = delete;
@@ -648,13 +654,18 @@ static ev2::Result create_logical_device(ev2::GfxContext *ctx,
 										  &family_count, queue_props.data());
 
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
-    float queuePriority = 1.0f;
+
+	uint32_t max_queue_count = 0;
+	for (const VkQueueFamilyProperties &props : queue_props)
+		max_queue_count = std::max(max_queue_count, props.queueCount);
+	std::vector<float> queue_priorities(max_queue_count, 1.0f);
+
     for (uint32_t queueFamily : uniqueQueueFamilies) {
         VkDeviceQueueCreateInfo queueCreateInfo = {
 			.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
 			.queueFamilyIndex = queueFamily,
 			.queueCount = queue_props[queueFamily].queueCount,
-			.pQueuePriorities = &queuePriority,
+			.pQueuePriorities = queue_priorities.data(),
 		};
 
         queueCreateInfos.push_back(queueCreateInfo);
@@ -717,7 +728,7 @@ static ev2::Result create_logical_device(ev2::GfxContext *ctx,
 	}
 
 	if (indices.computeFamily.has_value()) {
-		uint32_t compute_index = *indices.transferFamily;
+		uint32_t compute_index = *indices.computeFamily;
 		create_queue_family(ctx, *indices.computeFamily, 
 						   queue_props[*indices.computeFamily]);
 		ctx->compute_family = &ctx->queue_families[compute_index];

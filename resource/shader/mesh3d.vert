@@ -10,19 +10,6 @@ layout (location = 3) flat out vec4 out_base_color_factor;
 layout (location = 4) flat out uint out_base_color_tex;
 layout (location = 5) flat out uint out_metallic_roughness_tex;
 
-struct DrawInstance
-{
-	uint mesh_id;
-	uint material_id;
-	uint loc_transform_id;
-	uint world_transform_id;
-};
-
-layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer DrawInstanceBuffer
-{
-	DrawInstance data[];
-};
-
 layout (push_constant) uniform PC {
 	DrawInstanceBuffer inst;
 } pc;
@@ -61,4 +48,3 @@ void main()
 
 	gl_Position = u_pass.pv*vec4(pos, 1);
 }
-

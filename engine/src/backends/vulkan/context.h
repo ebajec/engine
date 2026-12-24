@@ -98,7 +98,8 @@ struct VulkanOptions
 		//VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME,
 
 		VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME,
-		VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME
+		VK_EXT_SHADER_ATOMIC_FLOAT_2_EXTENSION_NAME,
+		VK_EXT_DYNAMIC_RENDERING_UNUSED_ATTACHMENTS_EXTENSION_NAME
 	};
 };
 
@@ -305,6 +306,7 @@ struct GfxContext
 
 	uint64_t start_time_ns;
 	struct timespec last_frame_ts;
+	double last_frame_secs = 0;
 
 	uint32_t current_swap_chain_index;
 	uint32_t desired_surface_width;

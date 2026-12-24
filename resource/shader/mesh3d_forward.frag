@@ -15,6 +15,11 @@ layout (location = 5) flat in uint in_metallic_roughness_tex;
 
 layout (location = 0) out vec4 out_color;
 
+layout (push_constant) uniform PC {
+	layout (offset = 8)
+	LightBuffer lights;
+} pc;
+
 #define SUN normalize(-vec3(1, 1, 1))
 
 #define NLIGHTS 2
@@ -36,20 +41,8 @@ void main()
 
 	vec3 color = vec3(0);
 
-	DirectionalLight sun = DirectionalLight(SUN, vec3(1), 1);
-
-	//color += calc_directional_light(m, sun);
-
-	float t = ftime();
-	vec3 P = vec3(sin(t),0,1 + cos(t));
-
-	PointLight points[NLIGHTS] = {
-		PointLight(P, vec3(0,0,1), 1),
-		PointLight(vec3(-P.xy, P.z), vec3(1,1,0), 1)
-	};
-
-	for (int i = 0; i < NLIGHTS; ++i) {
-		color += calc_point_light(m, points[i]);
+	for (int i = 0; i < pc.lights.count; ++i) {
+		color += calc_directional_shadow_light(m, pc.lights.data[i]);
 	}
 
 	vec3 ambient = base.rgb * 0.01;

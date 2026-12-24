@@ -1,0 +1,26 @@
+
+#version 460 core
+#extension GL_GOOGLE_include_directive : require
+#include "core/shader/core.glsl"
+#include "core/shader/common.glsl"
+
+layout (push_constant) uniform PC {
+	DrawInstanceBuffer inst;
+} pc;
+
+void main()
+{
+	int inst_id = gl_InstanceIndex;
+	DrawInstance inst = pc.inst.data[inst_id];
+	MeshInfo mesh_info = u_meshes[inst.mesh_id];
+	MeshVertex vert = read_vertex(mesh_info, gl_VertexIndex);
+	
+	mat4 T = 
+		u_transforms[inst.world_transform_id] * 
+		u_transforms[inst.loc_transform_id];
+
+	vec3 pos = (T * vec4(vert.pos, 1)).xyz; 
+
+	gl_Position = u_pass.pv*vec4(pos, 1);
+}
+

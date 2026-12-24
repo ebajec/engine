@@ -85,7 +85,7 @@ static void populate_rendering_info(
 		},
 		.layerCount = 1,
 		.viewMask = 0,
-		.colorAttachmentCount = 1,
+		.colorAttachmentCount = has_color ? 1U : 0U,
 		.pColorAttachments = has_color ? p_color_info : nullptr,
 		.pDepthAttachment = has_depth ? p_depth_info : nullptr,
 		.pStencilAttachment = has_stencil ? p_stencil_info : nullptr,
@@ -850,6 +850,7 @@ static void fg_record_gfx_pass_begin(FrameGraph*fg, const PassNode &node, VkComm
 	const RenderPass *render_pass = node.gfx.get();
 
 	assert(render_pass);
+	assert(cmds);
 
 	//------------------------------------------------------------------------------
 	// Can record commands now
@@ -886,7 +887,8 @@ static void fg_record_gfx_pass_begin(FrameGraph*fg, const PassNode &node, VkComm
 
 	assert(target);
 
-	VkRenderingAttachmentInfo color_info, depth_info, stencil_info; VkRenderingInfo rendering_info;
+	VkRenderingAttachmentInfo color_info, depth_info, stencil_info;
+	VkRenderingInfo rendering_info;
 
 	populate_rendering_info(target, render_pass,
 		&rendering_info, &color_info, &depth_info, &stencil_info);

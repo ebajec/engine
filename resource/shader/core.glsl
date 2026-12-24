@@ -32,6 +32,19 @@ layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer M
 	uint data[];
 };
 
+struct DrawInstance
+{
+	uint mesh_id;
+	uint material_id;
+	uint loc_transform_id;
+	uint world_transform_id;
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer DrawInstanceBuffer
+{
+	DrawInstance data[];
+};
+
 struct MeshInfo
 {
 	vec3 pos_extent;
@@ -77,6 +90,7 @@ struct PassInfo
 // Built-in descriptor sets
 
 layout (set = BINDLESS_SET, binding = 0) uniform sampler2D u_textures[];
+layout (set = BINDLESS_SET, binding = 0) uniform sampler2DShadow u_shadows[];
 
 layout (set = PER_FRAME_SET, std140, binding = 0) uniform FrameInfoBuffer
 {

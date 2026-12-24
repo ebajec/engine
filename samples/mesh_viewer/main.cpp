@@ -13,6 +13,7 @@
 // glm
 #include <glm/mat4x4.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/packing.hpp>
 
 // std
 #include <memory>
@@ -281,6 +282,34 @@ struct alignas(16) DrawInstanceGPU
 };
 static_assert(sizeof(DrawInstanceGPU) == 16);
 
+struct DirectionalShadowLight
+{
+	glm::vec3 pos;
+	glm::vec3 dir;
+	uint color;
+	float intensity;
+	float near;
+	float far;
+	float r;
+};
+
+struct alignas(16) DirectionalShadowLightGPU
+{
+	float T[4][4];
+	float dir[3];
+	float intensity;
+	uint color;
+	uint map;
+	uint near_far;
+	float tex_scale;
+};
+
+struct alignas(16) LightBufferHeaderGPU
+{
+	int count;
+	uint _pad[3];
+};
+
 struct SceneContext
 {
 	std::unordered_map<ev2::MeshID, uint32_t> index_map;
@@ -289,12 +318,47 @@ struct SceneContext
 	std::vector<uint32_t> mesh_starts;
 	std::vector<DrawInstanceGPU> instances;
 
+	std::vector<ev2::ViewID> light_views;
+	std::vector<DirectionalShadowLight> lights;
+
 	size_t instance_buffer_size = 0;
 	ev2::BufferID instance_buffer {};
 
+	ev2::RenderTargetID shadow_target;
+	ev2::TextureID shadow_atlas;
+
+	ev2::BufferID light_buffer {};
+	size_t light_buffer_size = 0;
+
 	ev2::GfxContext *ctx;
+	
+	static constexpr uint32_t shadow_res = 4096;
 
 	SceneContext(ev2::GfxContext *ctx) : ctx(ctx) {
+		shadow_target = ev2::create_render_target(ctx, shadow_res, shadow_res,
+			ev2::RENDER_TARGET_CREATE_DEPTH_BIT);
+		ev2::ImageID image = ev2::get_render_target_depth_image(shadow_target);
+		ev2::set_image_name(ctx, image, "shadow_atlas");
+
+		VkSamplerCreateInfo create_info = {
+			.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+			.flags = 0,
+			.magFilter = VK_FILTER_LINEAR,
+			.minFilter = VK_FILTER_LINEAR,
+			.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+			.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.mipLodBias = 0.f,
+			.anisotropyEnable = false,
+			.compareEnable = true,
+			.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+			.minLod = 0.f,
+			.maxLod = VK_LOD_CLAMP_NONE,
+			.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+			.unnormalizedCoordinates = false,
+		};
+		shadow_atlas = ev2::create_texture(ctx, image, &create_info);
 	}
 
 	void draw_model(const Model &model, ev2::TransformID T)
@@ -304,16 +368,52 @@ struct SceneContext
 		}
 	}
 
-	void clear() {
+	void clear_lights()
+	{
+		if (light_buffer.is_valid())
+			ev2::destroy_buffer(ctx, light_buffer);
+		lights.clear();
+		light_buffer = {};
+		light_buffer_size = {};
+
+		for (ev2::ViewID view : light_views) {
+			ev2::destroy_view(ctx, view);
+		}
+		light_views.clear();
+
+	}
+
+	void clear_draws()
+	{
 		if (instance_buffer.is_valid())
 			ev2::destroy_buffer(ctx, instance_buffer);
 		instance_buffer = {};
 		instance_buffer_size = 0;
 		instances.clear();
+
 		mesh_counts.clear();
 		mesh_starts.clear();
 		mesh_ids.clear();
 		index_map.clear();
+	}
+
+	void clear()
+	{
+		clear_lights();
+		clear_draws();
+	}
+
+	void add_light(const DirectionalShadowLight &light)
+	{
+		lights.push_back(light);
+		light_views.push_back(ev2::create_view(ctx, nullptr, nullptr));
+	}
+
+	void add_model(const Model &model, ev2::TransformID T)
+	{
+		for (const ModelDraw &draw : model.draws) {
+			add_draw(draw, T);
+		}
 	}
 
 	void add_draw(const ModelDraw &draw, ev2::TransformID T) {
@@ -335,7 +435,56 @@ struct SceneContext
 		});
 	}
 
-	void prepare_draws() {
+	void prepare_lights()
+	{
+		if (size_t new_size = sizeof(LightBufferHeaderGPU) + lights.size() * sizeof(DirectionalShadowLightGPU);
+			light_buffer_size != new_size) {
+			light_buffer_size = new_size;
+			if (light_buffer.is_valid())
+				ev2::destroy_buffer(ctx, light_buffer);
+			light_buffer = ev2::create_buffer(ctx, new_size, ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT);
+		}
+
+		ev2::UploadContext uc = ev2::begin_upload(ctx, light_buffer_size, 
+			alignof(DirectionalShadowLightGPU));
+
+		*(LightBufferHeaderGPU*)uc.ptr = LightBufferHeaderGPU{
+			.count = (int)lights.size(),
+		};
+
+		DirectionalShadowLightGPU *buf = 
+			(DirectionalShadowLightGPU*)((char*)uc.ptr + sizeof(LightBufferHeaderGPU));
+
+		for (size_t i = 0; i < lights.size(); ++i) {
+
+			const float r = lights[i].r;
+
+			glm::mat4 proj = glm::orthoRH_ZO(-r, r, -r, r, lights[i].near, lights[i].far);
+			glm::mat4 view = glm::lookAt(lights[i].pos, lights[i].pos + lights[i].dir, glm::vec3(0,0,1));
+
+			ev2::update_view(ctx, light_views[i], glm::value_ptr(view), glm::value_ptr(proj));
+
+			glm::mat4 T = proj * view;
+
+			DirectionalShadowLightGPU & gpu_light = buf[i];
+			gpu_light = DirectionalShadowLightGPU{
+				.intensity = lights[i].intensity,
+				.color = lights[i].color,
+				.map = ev2::get_bindless_handle(ctx, shadow_atlas),
+				.near_far = 
+					((uint32_t)glm::packUnorm1x16(lights[i].near) << 16) | 
+					(uint32_t)glm::packUnorm1x16(lights[i].far),
+				.tex_scale = 3.f * r / (float)shadow_res
+			};
+			memcpy(gpu_light.T, glm::value_ptr(T), sizeof(gpu_light.T));
+			memcpy(gpu_light.dir, glm::value_ptr(lights[i].dir), sizeof(gpu_light.dir));
+		}
+
+		ev2::commit_buffer_uploads(ctx, uc, light_buffer, ev2::BufferUpload{.size = light_buffer_size});
+	}
+
+	void prepare_draws()
+	{
 		size_t num_meshes = mesh_counts.size();
 		if (!num_meshes)
 			return;
@@ -348,13 +497,13 @@ struct SceneContext
 			offset += mesh_counts[i];
 		}
 
-		if (instance_buffer_size != instances.size() * sizeof(DrawInstanceGPU)) {
+		if (size_t new_size = instances.size() * sizeof(DrawInstanceGPU); 
+			instance_buffer_size != new_size) {
 			if (instance_buffer.is_valid()) 
 				ev2::destroy_buffer(ctx, instance_buffer);
 
-			instance_buffer_size = instances.size() * sizeof(DrawInstanceGPU);
-
-			instance_buffer = ev2::create_buffer(ctx, instance_buffer_size, 
+			instance_buffer_size = new_size;
+			instance_buffer = ev2::create_buffer(ctx, new_size, 
 				ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT, alignof(DrawInstanceGPU));
 		}
 
@@ -376,6 +525,12 @@ struct SceneContext
 			ev2::BufferUpload{.size = instance_buffer_size});
 	}
 
+	void prepare()
+	{
+		prepare_lights();
+		prepare_draws();
+	}
+
 	void record_draws(ev2::PassID pass, ev2::GfxPipelineID pipeline)
 	{
 		size_t num_meshes = mesh_ids.size();
@@ -393,11 +548,94 @@ struct SceneContext
 			.instances = ev2::get_buffer_device_address(ctx, instance_buffer)
 		};
 
-		ev2::cmd_use_buffer(pass, instance_buffer, ev2::USAGE_STORAGE_READ_GRAPHICS);
+		ev2::cmd_bind_gfx_pipeline(pass, pipeline);
 		ev2::cmd_push_constant(pass, pipeline, 0, sizeof(pc), &pc);
+		ev2::cmd_use_buffer(pass, instance_buffer, ev2::USAGE_STORAGE_READ_GRAPHICS);
 		for (size_t i = 0; i < num_meshes; ++i) {
 			ev2::cmd_draw_mesh(pass, mesh_ids[i], mesh_starts[i], mesh_counts[i]);
 		}
+	}
+
+	struct BasePushConstants
+	{
+		VkDeviceAddress inst;
+	};
+
+	struct ForwardShadingPushConstants
+	{
+		BasePushConstants base;
+		VkDeviceAddress lights;
+	};
+
+	void shadow_depth_pass()
+	{
+		ev2::GfxPipelineID depth_pipe = ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_depth.yaml");
+
+		char buf[100];
+		for (size_t i = 0; i < lights.size(); ++i) {
+			snprintf(buf, sizeof(buf), "light_%d_shadow", (int)i);
+			ev2::GfxPassInfo info = {
+				.target = shadow_target,
+				.view = light_views[i],
+
+				// TODO: This will obviously not work for multiple lights
+				.viewport = ev2::WHOLE_IMAGE,
+				.scissor = ev2::WHOLE_IMAGE,
+
+				.clear_color = false,
+				// TODO: This will obviously not work for multiple lights
+				.clear_depth = true,
+
+				.name = buf,
+			};
+
+			ev2::PassID pass = ev2::begin_gfx_pass(ctx, &info);
+			record_draws(pass, depth_pipe);
+			ev2::end_pass(ctx, pass);
+		}
+	}
+
+	void render(ev2::RenderTargetID target, ev2::ViewID view)
+	{
+		if (!instance_buffer.is_valid() || !light_buffer.is_valid()) {
+			log_error("SceneContext::record_draws called without prior prepare_draws");
+			return;
+		}
+		
+		//---------------------------------------------------------------------------
+		// shadows
+
+		shadow_depth_pass();
+
+		//---------------------------------------------------------------------------
+		// forward shading
+
+		ev2::GfxPipelineID fwd_pipe = ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_forward.yaml");
+		ev2::GfxPassInfo pass_info = {
+			.target = target,
+			.view = view,
+			.name = "forward",
+		};
+
+		ev2::PassID pass = ev2::begin_gfx_pass(ctx, &pass_info);
+
+		assert(light_buffer.is_valid());
+
+		ForwardShadingPushConstants pc {
+			.base = {},
+			.lights = ev2::get_buffer_device_address(ctx, light_buffer)
+		};
+		ev2::cmd_push_constant(pass, fwd_pipe,
+			offsetof(ForwardShadingPushConstants, lights), 
+			sizeof(ForwardShadingPushConstants::lights), 
+			&pc.lights
+		);
+		ev2::cmd_use_buffer(pass, light_buffer, ev2::USAGE_STORAGE_READ_GRAPHICS);
+		ev2::cmd_use_image(pass, 
+			ev2::get_render_target_depth_image(shadow_target), ev2::USAGE_SAMPLED_GRAPHICS);
+
+		record_draws(pass, fwd_pipe);
+		ev2::end_pass(ctx, pass); 
 	}
 };
 
@@ -415,11 +653,17 @@ struct MeshViewer
 
 	ev2::TransformID single_transform;
 	std::vector<ev2::TransformID> transforms;
+	std::vector<glm::quat> ang_vel;
 
 	int instance_count = 1024;
 	int ico_subdivs = 1;
 	float sigma_scale = 0.1f;
 	float mu_scale = 0.5f;
+
+	float zenith_deg = 45.f;
+	float azimuth_deg = 0.0f;
+	uint32_t sun_color = 0xFFFFFFFF;
+	float sun_intensity = 1.f;
 
 	const char *mesh_path = nullptr;
 
@@ -1177,10 +1421,10 @@ glm::mat3 random_frame()
 
 void MeshViewer::generate_single_object(const Model &model)
 {
-	scene->clear();
+	scene->clear_draws();
 	glm::mat4 T = glm::mat4(10.f/model.radius);
 	ev2::update_transform(ctx, single_transform, glm::value_ptr(T));
-	scene->draw_model(model, single_transform);
+	scene->add_model(model, single_transform);
 	scene->prepare_draws();
 }
 
@@ -1191,8 +1435,8 @@ void MeshViewer::generate_random_objects(const Model &model, int count)
 
 	srand(10);
 
-	scene->clear();
-
+	scene->clear_draws();
+	ang_vel.resize(count, glm::quat(1.f,0,0,0));
 	transforms.resize(count);
 	for (int i = 0; i < count; ++i) {
 		glm::vec3 c = randvec(); 
@@ -1203,25 +1447,14 @@ void MeshViewer::generate_random_objects(const Model &model, int count)
 		M[3] = glm::vec4(10.f * randvec(),1);
 
 		transforms[i] = ev2::create_transform(ctx, glm::value_ptr(M));
-		scene->draw_model(model, transforms[i]);
+		scene->add_model(model, transforms[i]);
 	}
-
 	scene->prepare_draws();
 }
 
 void MeshViewer::render()
 {
-	ev2::GfxPassInfo pass_info = {
-		.target = main_viewport->get_target(),
-		.view = main_viewport->get_view(),
-		.name = "Viewer",
-	};
-
-	ev2::GfxPipelineID pipeline = ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d.yaml");
-	ev2::PassID pass = ev2::begin_gfx_pass(ctx, &pass_info);
-	ev2::cmd_bind_gfx_pipeline(pass, pipeline);
-	scene->record_draws(pass, pipeline);
-	ev2::end_pass(ctx, pass); 
+	scene->render(main_viewport->get_target(), main_viewport->get_view());
 }
 
 int MeshViewer::update()
@@ -1244,9 +1477,22 @@ int MeshViewer::update()
 	if (ImGui::SliderFloat("sigma_scale", &sigma_scale, 0, 1)) {
 		generate_random_objects(*model, instance_count);
 	}
+
 	if (ImGui::SliderFloat("mu_scale", &mu_scale, 0, 2)) {
 		generate_random_objects(*model, instance_count);
 	}
+
+	if (ImGui::SliderFloat("azimuth", &azimuth_deg, 0, 260)) {
+	}
+
+	if (ImGui::SliderFloat("zenith", &zenith_deg, 0, 89)) {
+	}
+
+	ImVec4 col = ImGui::ColorConvertU32ToFloat4(sun_color);
+	if (ImGui::ColorPicker4("sun color", &col.x, ImGuiColorEditFlags_NoAlpha)) {
+		sun_color = ImGui::ColorConvertFloat4ToU32(col);
+	}
+	ImGui::SliderFloat("sun intensity", &sun_intensity, 0, 2.f);
 
 	if (ImGui::Button("Render single object")) {
 		generate_single_object(*model);
@@ -1254,11 +1500,44 @@ int MeshViewer::update()
 
 	ImGui::End();
 
-	ev2::flush_uploads(ctx);
+	for (size_t idx = 0; idx < transforms.size(); ++idx) {
+		glm::mat4 T;
+		ev2::get_transform(ctx, transforms[idx], glm::value_ptr(T));
+
+		glm::mat4 X = T * glm::mat4_cast(ang_vel[idx]);
+		ev2::update_transform(ctx, transforms[idx], glm::value_ptr(X));
+
+		glm::vec3 axis = glm::normalize(glm::vec3(1) - 2.f * glm::vec3(urandf(), urandf(), urandf()));
+		glm::quat q = glm::rotate(ang_vel[idx], 0.004f, axis);
+
+		ang_vel[idx] = glm::slerp(glm::quat(1.f,0.f,0.f,0.f), q, 0.99f);
+	}
+
+	scene->clear_lights();
+
+	double az = PIf * azimuth_deg / 180.f;
+	double zn = PIf * zenith_deg / 180.f;
+
+	DirectionalShadowLight sun = {
+		.pos = 10.f * glm::vec3(cosf(zn)*glm::vec2(cosf(az), sinf(az)), sinf(zn)),
+		.color = sun_color,
+		.intensity = sun_intensity,
+		.near = 1.f,
+		.far = 30.f,
+		.r = 16.f
+	};
+
+	sun.dir = -glm::normalize(sun.pos),
+
+	scene->add_light(sun);
+
+	scene->prepare_lights();
+
 	render();
 
 	return ev2::SUCCESS;
 }
+
 MeshViewer::~MeshViewer()
 {
 }

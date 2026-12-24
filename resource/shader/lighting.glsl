@@ -74,4 +74,84 @@ vec3 calc_directional_light(in MaterialPatch m, in DirectionalLight light)
 	return bdrf(m, -light.dir) * radiance;
 }
 
+struct DirectionalShadowLightGPU
+{
+	mat4 T;
+	vec3 dir;
+	float intensity;
+	uint color;
+	uint map;
+	uint near_far;
+	float tex_scale;
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer LightBuffer
+{
+	int count;
+	uint _pad[3];
+	DirectionalShadowLightGPU data[];
+};
+
+float sample_shadow(uint map, vec2 uv, float ref)
+{
+	return textureLod(u_shadows[nonuniformEXT(map)], vec3(uv, ref), 0);
+}
+
+float sample_shadow_9x9(uint map, vec2 uv, float ref)
+{
+	vec2 scale = 0.5/vec2(textureSize(u_shadows[nonuniformEXT(map)], 0));
+
+	float s = 0;
+
+	for (int y = -1; y <= 1; ++y) {
+		for (int x = -1; x <= 1; ++x) {
+			s += textureLod(u_shadows[nonuniformEXT(map)], 
+				   vec3(uv + vec2(x,y) * scale, ref), 0);
+		}
+	}
+
+	return s / 9.0;
+}
+
+float sample_shadow_tent5(uint map, vec2 uv, float ref)
+{
+        vec2 size = vec2(textureSize(u_shadows[nonuniformEXT(map)], 0));
+        vec2 p = uv * size;
+        vec2 base = floor(p + 0.5);
+        vec2 s = p + 0.5 - base;
+        base -= 0.5;
+
+        vec2 w[3] = { 4 - 3 * s, vec2(7), 1 + 3 * s };
+        vec2 o[3] = { (3 - 2 * s) / w[0] - 2, (3 + s) / w[1], s / w[2] + 2 };
+
+        float sum = 0;
+        for (int y = 0; y < 3; ++y)
+                for (int x = 0; x < 3; ++x) {
+                        vec2 q = (base + vec2(o[x].x, o[y].y)) / size;
+                        sum += w[x].x * w[y].y *
+                                textureLod(u_shadows[nonuniformEXT(map)], vec3(q, ref), 0);
+                }
+        return sum / 144.0;
+}
+
+vec3 calc_directional_shadow_light(in MaterialPatch m, in DirectionalShadowLightGPU l)
+{
+	const float bias = 1e-6;
+
+	float prod = clamp(dot(m.N, -l.dir), 0, 1);
+	float sin_tht = sqrt(1 - prod*prod);
+
+	const float tex_scale = l.tex_scale;
+
+	vec4 clip = l.T * vec4(m.pos + 2.0 * sin_tht * tex_scale * m.N, 1);
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = vec2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+	float ref = ndc.z - bias;
+
+	float s = sample_shadow_tent5(l.map, uv, ref);
+
+	vec3 radiance = s * l.intensity * PI * unpackUnorm4x8(l.color).rgb;
+	return bdrf(m, -l.dir) * radiance;
+}
+
 #endif //EV2_LIGHTING_GLSL

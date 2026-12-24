@@ -32,9 +32,9 @@ static inline glm::quat quat_exp(glm::vec3 v, float t)
 	return glm::quat(cosf(t),v);
 }
 
-static inline glm::mat4 camera_proj_3d(float fov, float aspect, float far, float near)
+static inline glm::mat4 camera_proj_3d(float fov_rad, float aspect, float far, float near)
 {
-	float tanfov2 = tanf(fov / 2);
+	float tanfov2 = tanf(fov_rad / 2);
 	float ffov = 1.0f/tanfov2;
 
 	far = std::max(far, near + 64*FLT_EPSILON);

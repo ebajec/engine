@@ -523,6 +523,7 @@ void destroy_render_target(
 
 VkImageView get_render_target_color_view(RenderTargetID target);
 ImageID get_render_target_color_image(RenderTargetID target);
+ImageID get_render_target_depth_image(RenderTargetID target);
 
 void get_render_target_views(RenderTargetID handle, 
 							  VkImageView* color, VkImageView* depth);
@@ -532,6 +533,8 @@ void get_render_target_images(RenderTargetID target,
 Result begin_frame(GfxContext *ctx);
 Result end_frame(GfxContext *ctx);
 
+double get_current_time(GfxContext *ctx);
+
 ViewID create_view(GfxContext *ctx, const float view[], const float proj[]);
 void update_view(GfxContext *ctx, ViewID id, const float view[], const float proj[]);
 void destroy_view(GfxContext *ctx, ViewID id);
@@ -539,6 +542,7 @@ void destroy_view(GfxContext *ctx, ViewID id);
 constexpr TransformID TRANSFORM_IDENTITY = {};
 
 TransformID create_transform(GfxContext *ctx, const float T[]);
+void get_transform(GfxContext *ctx, TransformID id, float T[]);
 void update_transform(GfxContext *ctx, TransformID id, const float T[]);
 void destroy_transform(GfxContext *ctx, TransformID id);
 

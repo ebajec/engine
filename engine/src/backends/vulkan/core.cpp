@@ -335,6 +335,13 @@ ImageID get_render_target_color_image(RenderTargetID handle)
 	return target->color_img;
 }
 
+ImageID get_render_target_depth_image(RenderTargetID handle)
+{
+	RenderTarget *target = EV2_TYPE_PTR_CAST(RenderTarget, handle);
+	assert(target);
+	return target->depth_img;
+}
+
 void get_render_target_views(RenderTargetID handle,
 							 VkImageView *color, VkImageView *depth)
 {
@@ -390,6 +397,11 @@ TransformID create_transform(GfxContext *ctx, const float T[])
 	glm::mat4 mat = T ? glm::make_mat4(T) : glm::mat4(1.f);
 	uint32_t id = ctx->transforms_gpu.add(mat);
 	return TransformID{.id = id, .gen = 0};
+}
+
+void get_transform(GfxContext *ctx, TransformID id, float T[])
+{
+	memcpy(T, glm::value_ptr(ctx->transforms_gpu.data[id.id]), sizeof(glm::mat4));
 }
 
 void update_transform(GfxContext *ctx, TransformID id, const float T[])
@@ -814,6 +826,11 @@ void cmd_draw_mesh(PassID pass_id, MeshID mesh, uint32_t first_instance, uint32_
 	});
 }
 
+double get_current_time(GfxContext *ctx)
+{
+	return ctx->last_frame_secs;
+}
+
 Result begin_frame(GfxContext *ctx)
 {
 	ctx->assert_outside_frame();
@@ -856,6 +873,7 @@ Result begin_frame(GfxContext *ctx)
 	ctx->last_frame_ts = ts_now;
 
 	double now_sec = ctx->seconds_since_start(ts_now);
+	ctx->last_frame_secs = now_sec;
 
 	frame->dt = now_sec - ctx->seconds_since_start(ts_prev);
 	frame->t = now_sec;
