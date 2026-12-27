@@ -349,7 +349,10 @@ constexpr uint32_t get_vtx_type_align(VertexFormat type)
 struct MaterialInfo
 {
 	float base_color_factor[4] = {1,1,1,1};
+	float metallic_factor = 1.f;
+	float roughness_factor = 1.f;
 	ev2::TextureID base_color_tex;
+	ev2::TextureID normal_tex;
 	ev2::TextureID metallic_roughness_tex;
 };
 

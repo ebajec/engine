@@ -7,6 +7,7 @@ struct MaterialPatch
 {
 	vec3 pos;
 	vec3 N;
+	vec3 N_geom;
 	vec3 V;
 	vec4 base;
 	float metallic;
@@ -26,7 +27,7 @@ float V_GGX(float a2, float NL, float NV)
         return 1.0 / (gl * gv);
 }
 
-vec3 bdrf(in MaterialPatch m, vec3 L)
+vec3 brdf(in MaterialPatch m, vec3 L)
 {
 	// From the example in the glTF spec
 	vec3 H = normalize(0.5 * (L + m.V));
@@ -47,6 +48,20 @@ vec3 bdrf(in MaterialPatch m, vec3 L)
 	return (f_spec + f_diffuse) * NL;
 }
 
+vec3 ambient_brdf(in MaterialPatch m)
+{
+    float NV = max(dot(m.N, m.V), 1e-4);
+    vec3 F0 = mix(vec3(0.04), m.base.rgb, m.metallic);
+    vec3 c_diff = m.base.rgb * (1 - m.metallic);
+
+    vec4 r = m.roughness * vec4(-1, -0.0275, -0.572, 0.022)
+            + vec4(1, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * NV)) * r.x + r.y;
+    vec2 AB = max(vec2(-1.04, 1.04) * a + r.zw, vec2(0));
+
+    return c_diff * (1 - F0) + F0 * AB.x + AB.y;
+}
+
 struct PointLight
 {
 	vec3 pos;
@@ -58,7 +73,7 @@ vec3 calc_point_light(in MaterialPatch m, in PointLight light)
 {
 	vec3 r = vec3(light.pos - m.pos);
 	vec3 radiance = (light.intensity * PI / dot(r,r)) * light.color;
-	return bdrf(m, normalize(r)) * radiance;
+	return brdf(m, normalize(r)) * radiance;
 }
 
 struct DirectionalLight
@@ -71,7 +86,7 @@ struct DirectionalLight
 vec3 calc_directional_light(in MaterialPatch m, in DirectionalLight light)
 {
 	vec3 radiance = light.intensity * PI * light.color;
-	return bdrf(m, -light.dir) * radiance;
+	return brdf(m, -light.dir) * radiance;
 }
 
 struct DirectionalShadowLightGPU
@@ -97,7 +112,7 @@ float sample_shadow(uint map, vec2 uv, float ref)
 	return textureLod(u_shadows[nonuniformEXT(map)], vec3(uv, ref), 0);
 }
 
-float sample_shadow_9x9(uint map, vec2 uv, float ref)
+float sample_shadow_3x3(uint map, vec2 uv, float ref)
 {
 	vec2 scale = 0.5/vec2(textureSize(u_shadows[nonuniformEXT(map)], 0));
 
@@ -138,12 +153,16 @@ vec3 calc_directional_shadow_light(in MaterialPatch m, in DirectionalShadowLight
 {
 	const float bias = 1e-6;
 
-	float prod = clamp(dot(m.N, -l.dir), 0, 1);
+	float prod = min(dot(m.N_geom, -l.dir), 1);
+
+	if (prod < 0)
+		return vec3(0);
+
 	float sin_tht = sqrt(1 - prod*prod);
 
 	const float tex_scale = l.tex_scale;
 
-	vec4 clip = l.T * vec4(m.pos + 2.0 * sin_tht * tex_scale * m.N, 1);
+	vec4 clip = l.T * vec4(m.pos + 2.0 * sin_tht * tex_scale * m.N_geom, 1);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = vec2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
 	float ref = ndc.z - bias;
@@ -151,7 +170,7 @@ vec3 calc_directional_shadow_light(in MaterialPatch m, in DirectionalShadowLight
 	float s = sample_shadow_tent5(l.map, uv, ref);
 
 	vec3 radiance = s * l.intensity * PI * unpackUnorm4x8(l.color).rgb;
-	return bdrf(m, -l.dir) * radiance;
+	return brdf(m, -l.dir) * radiance;
 }
 
 #endif //EV2_LIGHTING_GLSL

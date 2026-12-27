@@ -2,6 +2,7 @@
 #include "resource.h"
 
 #include "imgui/inspector.h"
+#include <glm/gtc/packing.hpp>
 
 namespace ev2 {
 
@@ -491,6 +492,10 @@ static MaterialGPU get_material_gpu(GfxContext *ctx, const Material &material)
 	MaterialGPU gpu_material{
 		.base_color_tex = get_bindless_handle(ctx, material.base_color_tex),
 		.metallic_roughness_tex = get_bindless_handle(ctx, material.metallic_roughness_tex),
+		.normal_tex = get_bindless_handle(ctx, material.normal_tex),
+		.metallic_roughness_factor = 
+			(uint32_t)glm::packUnorm1x16(material.metallic_factor) |
+			((uint32_t)glm::packUnorm1x16(material.roughness_factor) << 16)
 	};
 	memcpy(gpu_material.base_color_factor, material.base_color_factor, 
 		sizeof(material.base_color_factor));
@@ -501,8 +506,11 @@ static MaterialGPU get_material_gpu(GfxContext *ctx, const Material &material)
 MaterialID create_material(GfxContext *ctx, const MaterialInfo *info) 
 {
 	Material material{
+		.metallic_factor = info->metallic_factor,
+		.roughness_factor = info->roughness_factor,
 		.base_color_tex = info->base_color_tex,
 		.metallic_roughness_tex = info->metallic_roughness_tex,
+		.normal_tex = info->normal_tex,
 	};
 
 	memcpy(material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));

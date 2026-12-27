@@ -372,15 +372,15 @@ struct SceneContext
 	{
 		if (light_buffer.is_valid())
 			ev2::destroy_buffer(ctx, light_buffer);
-		lights.clear();
 		light_buffer = {};
 		light_buffer_size = {};
+
+		lights.clear();
 
 		for (ev2::ViewID view : light_views) {
 			ev2::destroy_view(ctx, view);
 		}
 		light_views.clear();
-
 	}
 
 	void clear_draws()
@@ -598,7 +598,7 @@ struct SceneContext
 	void render(ev2::RenderTargetID target, ev2::ViewID view)
 	{
 		if (!instance_buffer.is_valid() || !light_buffer.is_valid()) {
-			log_error("SceneContext::record_draws called without prior prepare_draws");
+			log_error("SceneContext::render called without prior prepare_draws");
 			return;
 		}
 		
@@ -1156,6 +1156,9 @@ struct ModelLoadContext
 
 			info.base_color_tex = load_texture(pbr.base_color_texture.texture); 
 			info.metallic_roughness_tex = load_texture(pbr.metallic_roughness_texture.texture); 
+			info.normal_tex = load_texture(prim->material->normal_texture.texture); 
+			info.metallic_factor = pbr.metallic_factor;
+			info.roughness_factor = pbr.roughness_factor;
 		}
 
 		ev2::MaterialID material = ev2::create_material(gfx, &info); 
@@ -1515,7 +1518,7 @@ int MeshViewer::update()
 
 	scene->clear_lights();
 
-	double az = PIf * azimuth_deg / 180.f;
+	double az = PIf * azimuth_deg / 180.f + 0.05*ev2::get_current_time(ctx);
 	double zn = PIf * zenith_deg / 180.f;
 
 	DirectionalShadowLight sun = {
@@ -1524,7 +1527,7 @@ int MeshViewer::update()
 		.intensity = sun_intensity,
 		.near = 1.f,
 		.far = 30.f,
-		.r = 16.f
+		.r = 10.5f
 	};
 
 	sun.dir = -glm::normalize(sun.pos),
