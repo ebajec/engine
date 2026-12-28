@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <format>
 #include <stack>
 #include <atomic>
 #include <cstdint>
@@ -30,7 +31,7 @@ static inline bool matches_mount(std::string_view mount, std::string_view path)
 		path.substr(mount.length(), std::string::npos).starts_with("://");
 }
 
-static inline std::string_view get_mount(std::string_view path)
+static inline std::string_view get_mount(const std::string_view path)
 {
 	if (path.empty())
 		return {};
@@ -42,6 +43,13 @@ static inline std::string_view get_mount(std::string_view path)
 	}
 
 	return path.substr(0, pos);
+}
+
+static inline std::string pathcat(const std::string_view a, const std::string_view b)
+{
+	if (a.ends_with('/'))
+		return std::format("{}{}", a, b);
+	return std::format("{}/{}", a, b);
 }
 
 struct VfsStringHash {
@@ -103,6 +111,10 @@ struct Vfs
 	// of the allocation made by this call.
 	ev2::Result read_all(std::string_view path, VfsAllocFunc &&allocator);
 
+	// @brief Inverse of VfsMount::resolve_sys_path, using the deepest mount
+	// containing sys_path. See ev2::virtualize_path.
+	ev2::Result virtualize_path(const char *sys_path, std::string *out) const;
+
 	int flush_updates(std::vector<std::string> &out);
 
 	std::string list_mounts();
@@ -111,17 +123,22 @@ struct Vfs
 //------------------------------------------------------------------------------
 // Table
 
-enum AssetStatus : uint8_t
+enum AssetStatus : uint64_t
 {
-	ASSET_STATUS_EMPTY,
-	ASSET_STATUS_LOADING,
-	ASSET_STATUS_READY,
+	ASSET_STATUS_EMPTY = 0,
+	ASSET_STATUS_LOADING = 1LLU << 32,
+	ASSET_STATUS_READY = 2LLU << 32,
+	ASSET_STATUS_DELETING = 3LLU << 32,
 };
+
+constexpr uint64_t ASSET_REFS_MASK = 0xFFFFFFFFull;
+constexpr uint64_t ASSET_STATUS_MASK = ~0xFFFFFFFFull;
 
 struct AssetVTable
 {
 	ev2::Result (*reload)(ev2::GfxContext *ctx, void** usr, const char *path);
 	void (*destroy)(ev2::GfxContext *ctx, void* usr);
+	ev2::Result (*create)(ev2::GfxContext *ctx, void** usr, const char *path);
 };
 
 struct AssetEntry
@@ -130,10 +147,11 @@ struct AssetEntry
 	const AssetVTable *vtbl;
 	char *path;
 
-	// Internal refcount
-	std::atomic_uint32_t refs;
-	std::atomic_uint16_t gen;
-	std::atomic_uint8_t status;
+	// low 32: refs
+	// high 32: status
+	std::atomic_uint64_t state;
+
+	inline AssetStatus get_status() {return (AssetStatus)(state.load() & ASSET_STATUS_MASK);}
 };
 
 struct AssetTable
@@ -157,16 +175,23 @@ struct AssetTable
 	static AssetTable *create(ev2::GfxContext *ctx);
 	static void destroy(AssetTable *tbl);
 
-	/// @brief allocate an entry for an initialized asset.  The resulting
-	/// entry is inserted with ASSET_STATUS_READY.
-	AssetID allocate(const AssetVTable *vtbl, void *usr, 
-				  const char *path, const char *msg = nullptr);
-	void deallocate(AssetID id);
-
 	// @brief Get unique handle for a resource, or ASSET_ID_NULL if the asset has not
 	// been loaded yet. 
 	// @return ev2::EBAD_PATH if the path is ill-formed or the mount does not exist
-	ev2::Result load(const char *path, AssetID *out);
+	ev2::Result load(const char *path, const AssetVTable *vtbl, AssetID *out);
+
+	// @brief Increment refcount
+	ev2::Result acquire(AssetID id);
+	// @return The number of references remanining. If the refcount reaches zero,
+	// the asset will be queued for deletion.
+	uint32_t release(AssetID id);
+
+	ev2::Result ensure_loaded(AssetID id);
+
+	/// @brief allocate an entry for an asset without loading it.  The resulting
+	/// entry is inserted with ASSET_STATUS_EMPTY.
+	AssetID allocate(const AssetVTable *vtbl, const char *path);
+	void deallocate(AssetID id);
 
 	ev2::Result reload(AssetID id);
 
@@ -206,6 +231,10 @@ template<typename T> T *AssetTable::get(AssetID id) const
 	if (!ent) {
 		log_error("Asset does not exist with id %d!",id);
 		return nullptr;
+	}
+
+	if (!ent->usr) {
+		log_fatal("Unimplemented");
 	}
 
 	return static_cast<T*>(ent->usr);

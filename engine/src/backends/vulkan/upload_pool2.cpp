@@ -86,7 +86,7 @@ UploadChunk *UploadPool2::get_new_chunk()
 	} else {
 		UploadChunk *chunk = retired_chunks.front();
 		retired_chunks.pop_front();
-		log_info("Reused chunk %p", chunk);
+		//log_info("Reused chunk %p", chunk);
 		return chunk;
 	}
 }

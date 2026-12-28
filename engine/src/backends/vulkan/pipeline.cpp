@@ -1107,9 +1107,6 @@ static void gfx_pipeline_destroy_callback(ev2::GfxContext *ctx, void* usr)
 
 	destroy_gfx_pipeline(ctx, pipeline);
 
-	ev2::unload_shader(ctx, pipeline->vert);
-	ev2::unload_shader(ctx, pipeline->frag);
-
 	delete pipeline;
 }
 
@@ -1122,6 +1119,12 @@ static ev2::Result gfx_pipeline_reload_callback(ev2::GfxContext *ctx, void** usr
 		return res;
 
 	ev2::GfxPipeline *pipeline = static_cast<ev2::GfxPipeline*>(*usr);
+
+	// Nothing to replace on first load
+	if (!pipeline) {
+		*usr = new_pipeline;
+		return res;
+	}
 
 	res = base_pipeline_post_reload(ctx, &pipeline->base, &new_pipeline->base);
 
@@ -1236,8 +1239,6 @@ static void destroy_compute_pipeline(ev2::GfxContext *ctx, ev2::ComputePipeline 
 	if (pipeline->pipeline)
 		vkDestroyPipeline(ctx->device, pipeline->pipeline, nullptr);
 
-	ev2::unload_shader(ctx, pipeline->shader);
-
 	delete pipeline;
 }
 
@@ -1257,6 +1258,12 @@ static ev2::Result compute_pipeline_reload_callback(ev2::GfxContext *ctx, void**
 		return res;
 	
 	ev2::ComputePipeline *pipeline = static_cast<ev2::ComputePipeline*>(*usr);
+
+	// Nothing to replace on first load
+	if (!pipeline) {
+		*usr = new_pipeline;
+		return res;
+	}
 
 	res = base_pipeline_post_reload(ctx, &pipeline->base, &new_pipeline->base);
 
@@ -1280,104 +1287,66 @@ namespace ev2 {
 
 ShaderID load_shader(GfxContext *ctx, const char *path)
 {
-	AssetID id;
-	if (ctx->assets->load(path, &id) < ev2::SUCCESS)
-		return ShaderID();
-
-	if (id)
-		return ShaderID{id};
-
 	static AssetVTable vtbl = {
 		.reload = shader_reload_callback,
 		.destroy = shader_destroy_callback,
+		.create = shader_reload_callback
 	};
 
-	ev2::Shader *shader = nullptr; 
+	AssetID id;
+	if (ctx->assets->load(path, &vtbl, &id) < ev2::SUCCESS)
+		return ShaderID();
 
-	ev2::Result res = shader_create_callback(ctx, &shader, path);
-
-	if (res == ev2::SUCCESS) {
-		id = ctx->assets->allocate(&vtbl, shader, path); 
-		return ShaderID{id};
-	} else {
-		log_warn("Failed to load shader: " COLORIZE_PATH(%s), path);
-	}
-
-	return EV2_NULL_HANDLE(Shader);
-}
-
-void unload_shader(GfxContext *ctx, ShaderID shader)
-{
+	return ShaderID{id};
 }
 
 //------------------------------------------------------------------------------
 
 GfxPipelineID load_graphics_pipeline(GfxContext *ctx, const char *path)
 {
-	AssetID id;
-	if (ctx->assets->load(path, &id) < ev2::SUCCESS) {
-		return GfxPipelineID();
-	}
-
-	if (id)
-		return GfxPipelineID{id};
-
 	static AssetVTable vtbl = {
 		.reload = gfx_pipeline_reload_callback,
 		.destroy = gfx_pipeline_destroy_callback,
+		.create = gfx_pipeline_reload_callback,
 	};
 
-	ev2::GfxPipeline *pipeline = nullptr;
-	ev2::Result res = gfx_pipeline_create_callback(ctx, &pipeline, path);
-
-	if (res == ev2::SUCCESS) {
-		id = ctx->assets->allocate(&vtbl, pipeline, path);
-		ctx->assets->add_dependency((AssetID)pipeline->vert.id, id);
-		ctx->assets->add_dependency((AssetID)pipeline->frag.id, id);
-
-		return GfxPipelineID{id};
-	} else {
-		log_warn("Failed to load graphics pipeline: " COLORIZE_PATH(%s), path);
+	AssetID id;
+	if (ctx->assets->load(path, &vtbl, &id) < ev2::SUCCESS) {
+		return GfxPipelineID();
 	}
 
-	return EV2_NULL_HANDLE(GfxPipeline);
-}
+	if (!id)
+		return GfxPipelineID{id};
 
-void unload_graphics_pipeline(GfxContext *ctx, GfxPipelineID pipe)
-{
+	const ev2::GfxPipeline *pipeline = ctx->assets->get<ev2::GfxPipeline>(id);
+	ctx->assets->add_dependency((AssetID)pipeline->vert.id, id);
+	ctx->assets->add_dependency((AssetID)pipeline->frag.id, id);
+
+	return GfxPipelineID{id};
 }
 
 //------------------------------------------------------------------------------
 
 ComputePipelineID load_compute_pipeline(GfxContext *ctx, const char *path)
 {
-	AssetID id;
-
-	if (ctx->assets->load(path, &id) < ev2::SUCCESS)
-		return ComputePipelineID();
-
-	if (id)
-		return ComputePipelineID{id};
-
 	static AssetVTable vtbl = {
 		.reload = compute_pipeline_reload_callback,
 		.destroy = compute_pipeline_destroy_callback,
+		.create = compute_pipeline_reload_callback,
 	};
 
-	ev2::ComputePipeline *pipeline = nullptr;
-	ev2::Result res = compute_pipeline_create_callback(ctx, &pipeline, path);
+	AssetID id;
 
-	if (res == ev2::SUCCESS) {
-		id = ctx->assets->allocate(&vtbl, pipeline, path);
+	if (ctx->assets->load(path, &vtbl, &id) < ev2::SUCCESS)
+		return ComputePipelineID();
 
-		ctx->assets->add_dependency((AssetID)pipeline->shader.id, id);
-
+	if (!id)
 		return ComputePipelineID{id};
-	} else {
-		log_warn("Failed to load compute pipeline: " COLORIZE_PATH(%s), path);
-	}
 
-	return EV2_NULL_HANDLE(ComputePipeline);
+	const ev2::ComputePipeline *pipeline = ctx->assets->get<ev2::ComputePipeline>(id);
+	ctx->assets->add_dependency((AssetID)pipeline->shader.id, id);
+
+	return ComputePipelineID{id};
 }
 
 //------------------------------------------------------------------------------
@@ -1391,12 +1360,6 @@ ComputePipelineID load_compute_pipeline(GfxContext *ctx, const char *path, const
 		return EV2_NULL_HANDLE(ComputePipeline);
 
 	return load_compute_pipeline(ctx, buf);
-}
-
-//------------------------------------------------------------------------------
-
-void unload_compute_pipeline(GfxContext *ctx, ComputePipelineID pipe)
-{
 }
 
 //------------------------------------------------------------------------------

@@ -1931,6 +1931,24 @@ ev2::Result add_mount(GfxContext *ctx, const char *name, const char *path)
 	return ev2::SUCCESS;
 }
 
+ev2::Result virtualize_path(GfxContext *ctx, const char *sys_path, char *out, size_t out_size)
+{
+	std::string path;
+	ev2::Result result = ctx->vfs->virtualize_path(sys_path, &path);
+
+	if (result != ev2::SUCCESS)
+		return result;
+
+	if (path.size() >= out_size) {
+		return set_error(ev2::EBAD_PATH, "Output buffer too small for %s (%zu of %zu bytes)",
+			path.c_str(), out_size, path.size() + 1);
+	}
+
+	memcpy(out, path.c_str(), path.size() + 1);
+
+	return ev2::SUCCESS;
+}
+
 Result _set_error_internal(Result result, const char *file, int line, const char *msg, ...)
 {
 	assert(result != SUCCESS);

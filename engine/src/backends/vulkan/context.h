@@ -14,6 +14,7 @@
 #include "backends/vulkan/frame_graph.h"
 #include "backends/vulkan/pipeline.h"
 #include "backends/vulkan/mesh.h"
+#include "backends/vulkan/model.h"
 
 #include "backends/vulkan/upload_pool2.h"
 
@@ -314,6 +315,8 @@ struct GfxContext
 
 	bool is_swap_chain_valid;
 
+	uint32_t max_mips = 8;
+
 	//-----------------------------------------------------------------------------
 	
 	// Workers
@@ -399,6 +402,7 @@ struct GfxContext
 	MAKE_ASSET_HANDLE_ACCESS(GfxPipeline, gfx_pipeline);
 	MAKE_ASSET_HANDLE_ACCESS(ComputePipeline, compute_pipeline);
 	MAKE_ASSET_HANDLE_ACCESS(Shader, shader);
+	MAKE_ASSET_HANDLE_ACCESS(Model, model);
 };
 
 extern VkPipelineRenderingCreateInfoKHR get_swapchain_rendering_info(GfxContext *ctx);

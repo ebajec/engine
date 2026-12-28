@@ -1,3 +1,5 @@
 shaders:
   vert: minimal://shader/test.vert
   frag: minimal://shader/test.frag
+input:
+  topology: TRIANGLE_STRIP

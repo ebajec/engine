@@ -25,8 +25,6 @@ layout (push_constant) uniform PC {
 
 #define SUN normalize(-vec3(1, 1, 1))
 
-#define NLIGHTS 2
-
 vec3 perturb_normal(vec3 N, vec3 p, vec2 uv, vec3 n_ts)
 {
 	vec2 uv_x = dFdx(uv), uv_y = dFdy(uv);
@@ -83,7 +81,7 @@ void main()
 		color += calc_directional_shadow_light(m, pc.lights.data[i]);
 	}
 
-	vec3 ambient = ambient_brdf(m) * 0.05;
+	vec3 ambient = ambient_brdf(m) * 0.04;
 
 	out_color = vec4(color + ambient, 1);
 }

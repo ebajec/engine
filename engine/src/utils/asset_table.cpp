@@ -132,7 +132,7 @@ Vfs *Vfs::create()
 	return new Vfs{};
 }
 
-VfsMount *Vfs::add_mount(std::string_view name, std::string_view path, MountType type, bool monitor)
+VfsMount *Vfs::add_mount(std::string_view name, std::string_view path, MountType type, bool has_monitor)
 {
 	std::string path_str = path.empty() ? "[undefined]" : std::string(path);
 	std::string name_str = name.empty() ? "[undefined]" : std::string(name);
@@ -160,7 +160,7 @@ VfsMount *Vfs::add_mount(std::string_view name, std::string_view path, MountType
 
 	VfsMount *mount = &it->second;
 
-	if (monitor) {
+	if (has_monitor) {
 		VfsMonitor *monitor = VfsMonitor::create(&it->second);
 
 		if (monitor) {
@@ -211,7 +211,7 @@ std::string Vfs::list_mounts()
 {
 	std::string out;
 
-	int i = 0;
+	size_t i = 0;
 	for (const auto &[name, mount] : mounts) {
 		out += std::format("\t" ANSI_YELLOW({}) ":{}", name, mount.system_path);
 
@@ -273,6 +273,52 @@ ev2::Result Vfs::read_all(std::string_view path, VfsAllocFunc &&allocator)
 	}
 }
 
+ev2::Result Vfs::virtualize_path(const char *sys_path, std::string *out) const
+{
+	if (!sys_path || !*sys_path)
+		return set_error(ev2::EBAD_PATH, "Cannot virtualize an empty path");
+
+	std::error_code ec;
+	const fs::path full = fs::weakly_canonical(fs::absolute(sys_path, ec), ec);
+
+	if (ec) {
+		return set_error(ev2::EBAD_PATH, "Failed to resolve %s (%s)",
+			sys_path, ec.message().c_str());
+	}
+
+	const VfsMount *best = nullptr;
+	fs::path best_rel;
+	size_t best_len = 0;
+
+	for (const auto &[name, mount] : mounts) {
+		if (mount.type != MOUNT_TYPE_FILESYSTEM)
+			continue;
+
+		const fs::path root = fs::canonical(mount.system_path, ec);
+		if (ec)
+			continue;
+
+		fs::path rel = full.lexically_relative(root);
+		if (rel.empty() || *rel.begin() == "..")
+			continue;
+
+		// Use deepest root
+		const size_t len = root.native().size();
+		if (!best || len > best_len || (len == best_len && name < best->name)) {
+			best = &mount;
+			best_rel = std::move(rel);
+			best_len = len;
+		}
+	}
+
+	if (!best)
+		return set_error(ev2::EBAD_MOUNT, "No mount contains %s", sys_path);
+
+	*out = best->resolve_vfs_path(best_rel == "." ? "" : best_rel.generic_string());
+
+	return ev2::SUCCESS;
+}
+
 AssetTable *AssetTable::create(ev2::GfxContext *ctx)
 {
 	std::unique_ptr<AssetTable> tbl (new AssetTable{});
@@ -286,7 +332,7 @@ void AssetTable::destroy(AssetTable *tbl)
 {
 	for (uint32_t i = 0; i < static_cast<uint32_t>(tbl->entries.size()); ++i) {
 		AssetEntry *ent = tbl->entries[i].get();
-		if (ent->status != ASSET_STATUS_EMPTY) {
+		if (ent->get_status() != ASSET_STATUS_EMPTY) {
 			tbl->deallocate(i + 1);
 		}
 	}
@@ -294,13 +340,9 @@ void AssetTable::destroy(AssetTable *tbl)
 
 AssetID AssetTable::allocate(
 	const AssetVTable *vtbl, 
-	void *usr, 
-	const char *path, 
-	const char *msg
+	const char *path
 )
 {
-	std::unique_lock<std::shared_mutex> lock(mut);
-
 	AssetEntry *ent = nullptr;
 	AssetID id = ASSET_ID_NULL;
 
@@ -314,13 +356,10 @@ AssetID AssetTable::allocate(
 	 	ent = new AssetEntry{};
 		entries.push_back(std::unique_ptr<AssetEntry>(ent));
 	}
-	lock.unlock();
 
 	ent->vtbl = vtbl;
-	ent->usr = usr;
 	ent->path = (char*)malloc(strlen(path) + 1); 
-	ent->status = ASSET_STATUS_READY;
-	++ent->refs;
+	ent->state = ASSET_STATUS_EMPTY;
 
 	strcpy(ent->path, path);
 
@@ -336,9 +375,16 @@ void AssetTable::deallocate(AssetID id)
 	}
 
 	AssetEntry *ent = entries[id - 1].get();
+	assert(ent);
 
-	if (ent->status == ASSET_STATUS_EMPTY) {
-		log_error("Double destroy on asset with id %d", id);
+	uint64_t state = ent->state.load(std::memory_order_acquire);
+
+	if (state & ASSET_REFS_MASK) {
+		log_fatal("Asset %s (id=%d) is still referenced", ent->path, id);
+	}
+
+	if ((state & ASSET_STATUS_MASK) == ASSET_STATUS_EMPTY) {
+		log_fatal("Double destroy on asset %s (id=%d)", ent->path, id);
 		return;
 	}
 
@@ -348,10 +394,8 @@ void AssetTable::deallocate(AssetID id)
 	char * path = ent->path;
 
 	ent->usr = nullptr;
-	ent->status = ASSET_STATUS_EMPTY;
+	ent->state = ASSET_STATUS_EMPTY;
 	ent->path = nullptr;
-
-	++ent->gen;
 
 	auto it = fwd_graph.find(id);
 	if (it != fwd_graph.end()) {
@@ -391,7 +435,7 @@ AssetID AssetTable::find(const char *path) const
 	return it->second;
 }
 
-ev2::Result AssetTable::load(const char *path, AssetID *out)
+ev2::Result AssetTable::load(const char *path, const AssetVTable *vtbl, AssetID *out)
 {
 	const VfsMount *mnt = ctx->vfs->find_mount(path);
 
@@ -399,21 +443,143 @@ ev2::Result AssetTable::load(const char *path, AssetID *out)
 		return ev2::EBAD_PATH;
 	}
 
+	AssetID id;
+
 	std::shared_lock<std::shared_mutex> lock(mut);
 	auto it = map.find(path);
+	bool found = it != map.end();
 
-	if (it == map.end()) {
-		if (out)
-			*out = ASSET_ID_NULL;
+	if (!found) {
+		id = allocate(vtbl, path);
+		if (!id) {
+			if (out)
+				*out = ASSET_ID_NULL;
 
-		return ev2::SUCCESS;
+			return ev2::ELOAD_FAILED;
+		}
+	} else {
+		id = it->second;
 	}
-	AssetID id = it->second;
+	lock.unlock();
+
+	ev2::Result result = ensure_loaded(id);
 
 	if (out)
 		*out = id;
 
+	return result;
+}
+
+ev2::Result AssetTable::ensure_loaded(AssetID id)
+{
+	AssetEntry *ent = get_entry(id);
+
+	uint64_t old = ent->state.load(std::memory_order_acquire);
+	uint64_t desired;
+
+	do {
+		uint64_t status = old & ASSET_STATUS_MASK;
+		if (status == ASSET_STATUS_DELETING) {
+			ent->state.wait(old, std::memory_order_seq_cst);
+			old = ent->state.load(std::memory_order_acquire);
+			continue;
+		}
+
+		if (status == ASSET_STATUS_LOADING || status == ASSET_STATUS_READY)
+			return ev2::SUCCESS;
+
+		desired = (old & ASSET_REFS_MASK) | ASSET_STATUS_LOADING;
+	} while(!ent->state.compare_exchange_weak(old, desired, 
+		std::memory_order_acquire, std::memory_order_relaxed));
+
+
+	uint64_t next_status = ASSET_STATUS_READY;
+
+	if (!ent->usr) {
+		ev2::Result result = ent->vtbl->create(ctx, &ent->usr, ent->path);
+		if (result != ev2::SUCCESS) {
+			next_status = ASSET_STATUS_EMPTY;
+		}
+		old = ent->state.load(std::memory_order_acquire);
+		while (!ent->state.compare_exchange_weak(
+			old, (old & ASSET_REFS_MASK) | next_status,
+			std::memory_order_acquire, std::memory_order_relaxed)
+		);
+	}
+
+	return next_status == ASSET_STATUS_READY ? ev2::SUCCESS : ev2::ELOAD_FAILED;
+}
+
+ev2::Result AssetTable::acquire(AssetID id)
+{
+	if (!id || id > entries.size()) {
+		log_fatal("No asset with id %d", id);
+	}
+
+	AssetEntry *ent = entries[id - 1].get();
+	assert(ent);
+
+	uint64_t old = ent->state.load();
+	uint64_t desired;
+	uint64_t refs;
+	do {
+		uint64_t status = old & ASSET_STATUS_MASK;
+		refs = old & ASSET_REFS_MASK; 
+
+		if (status == ASSET_STATUS_DELETING) {
+			ent->state.wait(old, std::memory_order_seq_cst);
+			old = ent->state.load(std::memory_order_acquire);
+			continue;
+		}
+
+		desired = (refs + 1) | status;
+	} while (!ent->state.compare_exchange_weak(old, desired, 
+		std::memory_order_acquire, std::memory_order_relaxed));
+
+	if (refs == 0) {
+		return ensure_loaded(id);
+	}
+
 	return ev2::SUCCESS;
+}
+
+uint32_t AssetTable::release(AssetID id)
+{
+	if (!id || id > entries.size()) {
+		log_fatal("No asset with id %d", id);
+	}
+
+	AssetEntry *ent = entries[id - 1].get();
+	assert(ent);
+
+	uint64_t old = ent->state.load();
+	uint64_t desired;
+	uint64_t refs;
+	do {
+		uint64_t status = old & ASSET_STATUS_MASK;
+		refs = old & ASSET_REFS_MASK; 
+		assert(refs);
+
+		if (refs == 1 && status == ASSET_STATUS_LOADING) {
+			ent->state.wait(old, std::memory_order_seq_cst);
+			old = ent->state.load(std::memory_order_acquire);
+			continue;
+		}
+
+		desired = (refs - 1) | ((refs > 1) ? 
+			(old & ASSET_STATUS_MASK) : (ASSET_STATUS_DELETING));
+	} while (!ent->state.compare_exchange_weak(old, desired, 
+		std::memory_order_acquire, std::memory_order_relaxed));
+
+	if (refs == 1) {
+		ent->vtbl->destroy(ctx, ent->usr);
+		ent->usr = nullptr;
+		ent->state.store(ASSET_STATUS_EMPTY, std::memory_order_release);
+		ent->state.notify_all();
+		log_info("Unloaded asset %s (id=%d)", ent->path, id);
+	}
+
+	return (uint32_t)refs - 1;
 }
 
 ev2::Result AssetTable::reload(AssetID id)

@@ -16,11 +16,7 @@ void main()
 
 	vec2 pos = vec2(0);
 
-	if (gl_VertexIndex < 3) {
-		pos = positions[gl_VertexIndex];
-	} else {
-		pos = positions[1 + gl_VertexIndex % 3];
-	}
+	pos = positions[gl_VertexIndex];
 
 	vec2 res = vec2(u_frame.resolution);
 

@@ -33,7 +33,7 @@ struct Texture
 	TextureFilter filter;
 };
 
-struct ImageFile
+struct ImageAsset
 {
 	ImageID img;
 };

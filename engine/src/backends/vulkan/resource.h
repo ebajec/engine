@@ -319,9 +319,11 @@ struct alignas(16) MaterialGPU
 };
 static_assert(sizeof(MaterialGPU) == 32);
 
-struct ImageFile
+struct ImageAsset
 {
-	ImageID img;
+	ImageID gpu_img {};
+	uint32_t w = 0, h = 0, ch;
+	uint32_t *rgba = nullptr;
 };
 
 static inline VkFormat image_format_to_vk(ev2::ImageFormat fmt)

@@ -39,7 +39,7 @@ MAKE_HANDLE_VERSIONED(Material);
 MAKE_ASSET_HANDLE(GfxPipeline);
 MAKE_ASSET_HANDLE(ComputePipeline);
 MAKE_ASSET_HANDLE(Shader);
-MAKE_ASSET_HANDLE(ImageFile);
+MAKE_ASSET_HANDLE(ImageAsset);
 MAKE_ASSET_HANDLE(Model);
 
 MAKE_HANDLE(UploadPool);
@@ -82,6 +82,18 @@ Result _set_error_internal(Result result, const char *file, int line, const char
 struct GfxContext;
 
 ev2::Result add_mount(GfxContext *ctx, const char *name, const char *path);
+
+// @brief Convert a system path to a virtual path (mount://...) under the deepest
+// mount containing it. The path does not need to exist. Symlinks are resolved,
+// and relative paths are taken from the working directory.
+//
+// @param out receives the null-terminated path; only written on success.
+// @param out_size size of out in bytes, including the terminator.
+//
+// @return ev2::EBAD_MOUNT if no mount contains the path, or ev2::EBAD_PATH if the
+// path is empty, cannot be resolved, or does not fit in out.
+ev2::Result virtualize_path(GfxContext *ctx, const char *sys_path, char *out, size_t out_size);
+
 void destroy_context(GfxContext *ctx);
 ev2::Result resize_swapchain(GfxContext *ctx, uint32_t width, uint32_t height);
 
@@ -368,21 +380,27 @@ void destroy_material(GfxContext *ctx, MaterialID material);
 //------------------------------------------------------------------------------
 
 ShaderID load_shader(GfxContext *ctx, const char *path);
-void unload_shader(GfxContext *ctx, ShaderID id);
 
 GfxPipelineID load_graphics_pipeline(GfxContext *ctx, const char *path);
-void unload_graphics_pipeline(GfxContext *ctx, GfxPipelineID pipe);
 
 ComputePipelineID load_compute_pipeline(GfxContext *ctx, const char *path);
 ComputePipelineID load_compute_pipeline(GfxContext *ctx, const char *path, const char *entrypoint);
-void unload_compute_pipeline(GfxContext *ctx, ComputePipelineID pipe);
 
-ImageFileID load_image_asset(GfxContext *ctx, const char *path);
-void unload_image_asset(GfxContext *ctx, ImageFileID id);
-ImageID get_image_resource(GfxContext *ctx, ImageFileID id);
+ImageAssetID acquire_image_asset(GfxContext *ctx, const char *path);
+void release_image_asset(GfxContext *ctx, ImageAssetID id);
+ImageID get_image_resource(GfxContext *ctx, ImageAssetID id);
 
-ModelID load_model(GfxContext *ctx, const char *path);
-void unload_model(GfxContext *ctx, ModelID id);
+struct ModelDraw
+{
+	MeshID mesh;
+	TransformID transform;
+	MaterialID material;
+};
+
+ModelID acquire_model(GfxContext *ctx, const char *path);
+void release_model(GfxContext *ctx, ModelID id);
+void get_model_draws(GfxContext *ctx, ModelID id, const ModelDraw **out, uint32_t *count);
+float get_model_radius(GfxContext *ctx, ModelID id);
 
 //------------------------------------------------------------------------------
 //
