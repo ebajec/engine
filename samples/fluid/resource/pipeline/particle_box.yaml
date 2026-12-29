@@ -1,5 +1,5 @@
 shaders:
   vert: core://shader/box_2d.vert
   frag: fluid://shader/box_color.frag
-input:
+inputAssemblyState:
   topology: LINE_STRIP

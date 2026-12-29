@@ -1,6 +1,8 @@
 shaders:
   vert: core://shader/heightmap.vert
   frag: core://shader/heightmap.frag
+inputAssemblyState:
+  topology: TRIANGLE_LIST
 rasterizationState:
   depthClampEnable: FALSE
   rasterizerDiscardEnable: FALSE
@@ -12,3 +14,9 @@ rasterizationState:
   depthBiasClamp: 0.0
   depthBiasSlopeFactor: 0.0
   lineWidth: 1.0
+multisampleState:
+  rasterizationSamples: SAMPLE_COUNT_1_BIT
+  sampleShadingEnable: VK_FALSE
+  minSampleShading: 1.0 # Optional
+  alphaToCoverageEnable: VK_FALSE # Optional
+  alphaToOneEnable: VK_FALSE # Optional

@@ -2,6 +2,8 @@
 #include <ev2/utils/ansi_colors.h>
 #include <ev2/utils/log.h>
 
+#include "yaml_to_vk.h"
+
 #include "vulkan/vulkan_core.h"
 
 #include "backends/vulkan/def_vulkan.h"
@@ -377,6 +379,21 @@ static ev2::Result shader_reload_callback(ev2::GfxContext *ctx, void **usr, cons
 
 struct GfxPipelineInfo
 {
+	static constexpr VkPipelineColorBlendAttachmentState default_attachment = {
+		.blendEnable = VK_FALSE,
+		.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+		.dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+		.colorBlendOp = VK_BLEND_OP_ADD,
+		.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+		.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+		.alphaBlendOp = VK_BLEND_OP_ADD,
+		.colorWriteMask = 
+			VK_COLOR_COMPONENT_R_BIT | 
+			VK_COLOR_COMPONENT_G_BIT | 
+			VK_COLOR_COMPONENT_B_BIT | 
+			VK_COLOR_COMPONENT_A_BIT,
+	};
+
 	// vfs paths of the compiled modules (spirv://...)
 	std::string vert_path;
 	std::string frag_path;
@@ -384,7 +401,95 @@ struct GfxPipelineInfo
 	std::string vert_entry;
 	std::string frag_entry;
 
-	VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	std::vector<VkFormat> color_attachment_formats;
+
+	VkFormat depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+	VkFormat stencil_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+
+    VkPipelineInputAssemblyStateCreateInfo input_assembly_state{
+    	.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+    	.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    	.primitiveRestartEnable = VK_FALSE,
+	};
+
+	VkPipelineRasterizationStateCreateInfo rasterization_state = {
+    	.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+    	.depthClampEnable = VK_FALSE,
+    	.rasterizerDiscardEnable = VK_FALSE,
+    	.polygonMode = VK_POLYGON_MODE_FILL,
+    	.cullMode = VK_CULL_MODE_BACK_BIT,
+		// CCW in y-up clip space. Correct only because the frame graph sets a
+		// negative viewport height; see fg_record_gfx_pass_begin.
+    	.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+    	.depthBiasEnable = VK_FALSE,
+    	.depthBiasConstantFactor = 0.0f, // Optional
+    	.depthBiasClamp = 0.0f, // Optional
+    	.depthBiasSlopeFactor = 0.0f, // Optional
+    	.lineWidth = 1.0f,
+	};
+
+    VkPipelineMultisampleStateCreateInfo multisample_state{
+    	.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+    	.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    	.sampleShadingEnable = VK_FALSE,
+    	.minSampleShading = 1.0f, // Optional
+    	.pSampleMask = nullptr, // Optional
+    	.alphaToCoverageEnable = VK_FALSE, // Optional
+    	.alphaToOneEnable = VK_FALSE, // Optional
+	};
+
+	std::vector<VkPipelineColorBlendAttachmentState> color_attachment_states = {
+		default_attachment
+	};
+
+	VkPipelineColorBlendStateCreateInfo color_blend_state = {
+    	.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    	.logicOpEnable = VK_FALSE,
+    	.logicOp = VK_LOGIC_OP_COPY, // Optional
+    	.attachmentCount = 1,
+    	.pAttachments = nullptr,
+    	.blendConstants = {
+			0.f,
+			0.f,
+			0.f,
+			0.f,
+		}
+	};
+
+	VkPipelineDepthStencilStateCreateInfo depth_stencil_state = {
+		.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+		.flags = 0,
+		.depthTestEnable = VK_TRUE,
+		.depthWriteEnable = VK_TRUE,
+		.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
+		.depthBoundsTestEnable = VK_TRUE,
+		.stencilTestEnable = VK_FALSE,
+		.front = {
+			.failOp = VK_STENCIL_OP_KEEP,
+			.passOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+			.depthFailOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+			.compareOp = VK_COMPARE_OP_ALWAYS,
+			.compareMask = 0xFF,
+			.writeMask = 0xFF,
+			.reference = 0,
+		},
+		.back = {
+			.failOp = VK_STENCIL_OP_KEEP,
+			.passOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+			.depthFailOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
+			.compareOp = VK_COMPARE_OP_ALWAYS,
+			.compareMask = 0xFF,
+			.writeMask = 0xFF,
+			.reference = 0,
+		},
+		.minDepthBounds = 0.f,
+		.maxDepthBounds = 1.f,
+	};
+
+	GfxPipelineInfo(ev2::GfxContext *ctx) {
+		color_blend_state.pAttachments = color_attachment_states.data();
+		color_attachment_formats = {ctx->swap_chain.image_format};
+	}
 };
 
 static ev2::Result parse_gfx_pipeline_file(ev2::GfxContext *ctx, GfxPipelineInfo *info, const char *path)
@@ -400,6 +505,11 @@ static ev2::Result parse_gfx_pipeline_file(ev2::GfxContext *ctx, GfxPipelineInfo
          return result;
 
     YAML::Node root = YAML::Load(text);
+
+	yaml_to_vk::Context yaml_ctx = {
+		.file = path,
+		.swapchain_format = ctx->swap_chain.image_format,
+	};
 
 	if (const YAML::Node &node = root["shaders"]; node.IsDefined()) {
 		if (!node) {
@@ -430,20 +540,59 @@ static ev2::Result parse_gfx_pipeline_file(ev2::GfxContext *ctx, GfxPipelineInfo
 			return set_error(ev2::ELOAD_FAILED, "Pipeline %s has an invalid shader path", path);
 		}
 	} else {
-		return set_error(ev2::ELOAD_FAILED, "Graphics pipeline config must contain a shaders node");
+		return set_error(ev2::ELOAD_FAILED, 
+			"Graphics pipeline config must contain a shaders node");
 	}
 
-	if (const YAML::Node &node  = root["input"]; node.IsDefined() && node.IsMap()) {
-		if (const YAML::Node& top = node["topology"]; top.IsDefined()) {
-			std::string type = top.as<std::string>();	
-			if (type == "LINE_LIST")
-				info->topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
-			else if (type == "LINE_STRIP")
-				info->topology = VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
-			else if (type == "TRIANGLE_STRIP")
-				info->topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+	if (const YAML::Node &node = root["depthAttachmentFormat"]; node.IsDefined())
+		yaml_to_vk::parse_format(&yaml_ctx, node, &info->depth_format);
+
+	if (const YAML::Node &node = root["stencilAttachmentFormat"]; node.IsDefined())
+		yaml_to_vk::parse_format(&yaml_ctx, node, &info->stencil_format);
+
+	if (const YAML::Node &node = root["inputAssemblyState"]; node.IsDefined())
+		yaml_to_vk::parse(&yaml_ctx, node, &info->input_assembly_state);
+
+	if (const YAML::Node &node = root["rasterizationState"]; node.IsDefined())
+		yaml_to_vk::parse(&yaml_ctx, node, &info->rasterization_state);
+
+	if (const YAML::Node &node = root["multisampleState"]; node.IsDefined())
+		yaml_to_vk::parse(&yaml_ctx, node, &info->multisample_state);
+
+	if (const YAML::Node &node = root["depthStencilState"]; node.IsDefined())
+		yaml_to_vk::parse(&yaml_ctx, node, &info->depth_stencil_state);
+
+	if (const YAML::Node &node = root["colorBlendState"]; node.IsDefined())
+		yaml_to_vk::parse(&yaml_ctx, node, &info->color_blend_state);
+
+
+	if (const YAML::Node &list = root["colorAttachments"]; list.IsDefined()) {
+		if (!list.IsSequence()) {
+			return set_error(ev2::ELOAD_FAILED, "%s: colorAttachments must be a list!", path);
 		}
+		info->color_attachment_formats.clear();
+		info->color_attachment_states.clear();
+		info->color_attachment_states.reserve(list.size());
+		info->color_attachment_formats.reserve(list.size());
+
+		for (const YAML::Node &node : list) {
+			if (!node.IsMap() || !node["format"]) {
+				yaml_ctx.error(node, "attachment needs a format");
+				continue;
+			}
+
+			yaml_to_vk::parse_format(&yaml_ctx, node["format"], 
+				&info->color_attachment_formats.emplace_back());
+			yaml_to_vk::parse(&yaml_ctx, node, 
+				&info->color_attachment_states.emplace_back(GfxPipelineInfo::default_attachment));
+		}
+
+		info->color_blend_state.attachmentCount = (uint32_t)info->color_attachment_states.size();
+		info->color_blend_state.pAttachments = info->color_attachment_states.data();
 	}
+
+	if (yaml_ctx.error_count)
+		return set_error(ev2::ELOAD_FAILED, "%d error(s) in %s", yaml_ctx.error_count, path);
 
 	return ev2::SUCCESS;
 }
@@ -800,12 +949,6 @@ static ev2::Result initialize_gfx_pipeline_vk_pipeline(
     	.pVertexAttributeDescriptions = vertex_layout.attributes.data(),
 	};
 
-    VkPipelineInputAssemblyStateCreateInfo inputAssembly{
-    	.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-    	.topology = info->topology,
-    	.primitiveRestartEnable = VK_FALSE,
-	};
-
 	VkPipelineShaderStageCreateInfo vertShaderStageInfo{
     	.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
     	.stage = VK_SHADER_STAGE_VERTEX_BIT,
@@ -839,87 +982,14 @@ static ev2::Result initialize_gfx_pipeline_vk_pipeline(
     	.scissorCount = 1,
 	};
 
-    VkPipelineRasterizationStateCreateInfo rasterizer{
-    	.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-    	.depthClampEnable = VK_FALSE,
-    	.rasterizerDiscardEnable = VK_FALSE,
-    	.polygonMode = VK_POLYGON_MODE_FILL,
-    	.cullMode = VK_CULL_MODE_BACK_BIT,
-		// CCW in y-up clip space. Correct only because the frame graph sets a
-		// negative viewport height; see fg_record_gfx_pass_begin.
-    	.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-    	.depthBiasEnable = VK_FALSE,
-    	.depthBiasConstantFactor = 0.0f, // Optional
-    	.depthBiasClamp = 0.0f, // Optional
-    	.depthBiasSlopeFactor = 0.0f, // Optional
-    	.lineWidth = 1.0f,
-	};
-
-    VkPipelineMultisampleStateCreateInfo multisampling{
-    	.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-    	.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
-    	.sampleShadingEnable = VK_FALSE,
-    	.minSampleShading = 1.0f, // Optional
-    	.pSampleMask = nullptr, // Optional
-    	.alphaToCoverageEnable = VK_FALSE, // Optional
-    	.alphaToOneEnable = VK_FALSE, // Optional
-	};
-
-    VkPipelineColorBlendAttachmentState colorBlendAttachment{
-    	.blendEnable = VK_FALSE,
-    	.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-    	.dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
-    	.colorBlendOp = VK_BLEND_OP_ADD,
-    	.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
-    	.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-    	.alphaBlendOp = VK_BLEND_OP_ADD,
-    	.colorWriteMask = 
-			VK_COLOR_COMPONENT_R_BIT | 
-			VK_COLOR_COMPONENT_G_BIT | 
-			VK_COLOR_COMPONENT_B_BIT | 
-			VK_COLOR_COMPONENT_A_BIT,
-	};
-
-    VkPipelineColorBlendStateCreateInfo colorBlending{
-    	.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    	.logicOpEnable = VK_FALSE,
-    	.logicOp = VK_LOGIC_OP_COPY, // Optional
-    	.attachmentCount = 1,
-    	.pAttachments = &colorBlendAttachment,
-    	.blendConstants = {
-			0.f,
-			0.f,
-			0.f,
-			0.f,
-		}
-	};
-
-	VkStencilOpState stencilState{
-		.failOp = VK_STENCIL_OP_KEEP,
-		.passOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
-		.depthFailOp = VK_STENCIL_OP_INCREMENT_AND_CLAMP,
-		.compareOp = VK_COMPARE_OP_ALWAYS,
-		.compareMask = 0xFF,
-		.writeMask = 0xFF,
-		.reference = 0,
-	};
-
-	VkPipelineDepthStencilStateCreateInfo depthStencilState = {
-		.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
-		.flags = 0,
-		.depthTestEnable = VK_TRUE,
-		.depthWriteEnable = VK_TRUE,
-		.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
-		.depthBoundsTestEnable = VK_TRUE,
-		.stencilTestEnable = VK_FALSE,
-		.front = stencilState,
-		.back = stencilState,	
-		.minDepthBounds = 0.f,
-		.maxDepthBounds = 1.f,
-	};
-
 	//TODO: For multi pass rendering, will need to change
-	VkPipelineRenderingCreateInfo renderingInfo = get_swapchain_rendering_info(ctx);
+	VkPipelineRenderingCreateInfo renderingInfo{
+		.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+		.colorAttachmentCount    = (uint32_t)info->color_attachment_formats.size(),
+		.pColorAttachmentFormats = info->color_attachment_formats.data(),
+		.depthAttachmentFormat   = info->depth_format,
+		.stencilAttachmentFormat = info->stencil_format,
+	};
 
 	VkGraphicsPipelineCreateInfo pipelineInfo{
     	.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
@@ -927,12 +997,12 @@ static ev2::Result initialize_gfx_pipeline_vk_pipeline(
     	.stageCount = 2,
     	.pStages = shaderStages,
     	.pVertexInputState = &vertexInputInfo,
-    	.pInputAssemblyState = &inputAssembly,
+    	.pInputAssemblyState = &info->input_assembly_state,
     	.pViewportState = &viewportState,
-    	.pRasterizationState = &rasterizer,
-    	.pMultisampleState = &multisampling,
-    	.pDepthStencilState = &depthStencilState,
-    	.pColorBlendState = &colorBlending,
+    	.pRasterizationState = &info->rasterization_state,
+    	.pMultisampleState = &info->multisample_state,
+    	.pDepthStencilState = &info->depth_stencil_state,
+    	.pColorBlendState = &info->color_blend_state,
     	.pDynamicState = &dynamicState,
 
     	.layout = pipeline->base.layout,
@@ -1047,7 +1117,7 @@ static ev2::Result gfx_pipeline_create_callback(
 
 	std::unique_ptr<ev2::GfxPipeline> p_pipeline(new ev2::GfxPipeline{});
 
-	GfxPipelineInfo gfx_info;
+	GfxPipelineInfo gfx_info (ctx);
 	try {
 		result = parse_gfx_pipeline_file(ctx, &gfx_info, path);
 	}catch (const YAML::BadFile& e) {
@@ -1884,7 +1954,7 @@ VkDescriptorSetLayout generate_per_pass_descriptor_set_layout(ev2::GfxContext *c
 	VkDescriptorSetLayoutBinding bindings[] = {
 		VkDescriptorSetLayoutBinding{
 			.binding = 0,
-			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
 			.descriptorCount = 1,
 			.stageFlags = VK_SHADER_STAGE_ALL,
 		}

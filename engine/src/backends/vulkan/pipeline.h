@@ -137,7 +137,7 @@ struct View
 // frame, living in FrameContext::gpu_pass_info.
 //
 // Layout must match struct passdata_t in resource/shader/core.glsl (std140).
-struct PassData
+struct PassInfoGPU
 {
 	glm::mat4 p;
 	glm::mat4 v;
@@ -154,7 +154,7 @@ struct PassData
 
 	float _pad1[2] = {0.f, 0.f};
 };
-static_assert(sizeof(PassData) == 240, "PassData must match its std140 layout");
+static_assert(sizeof(PassInfoGPU) == 240, "PassData must match its std140 layout");
 
 struct RenderTarget
 {
@@ -228,6 +228,10 @@ struct CmdDrawMesh{
 struct CmdCustom{
 	uint32_t callback_id;
 };
+struct CmdSetView{
+	ViewID view;
+	Rect rect;
+};
 
 enum CmdType
 {
@@ -243,6 +247,7 @@ enum CmdType
 	UseBuffer,
 	UseImage,
 	DrawMesh,
+	SetView,
 	Custom
 };
 
@@ -266,6 +271,7 @@ struct Command {
 		CmdUseBuffer 			use_buffer; 
 		CmdUseImage 			use_image;
 		CmdDrawMesh 			draw_mesh;
+		CmdSetView 				set_view;
 		CmdCustom				custom;
 	};
 	CmdType type;
@@ -282,6 +288,7 @@ struct Command {
 	COMMAND_UNION_CONVERSION(UseBuffer, use_buffer) 
 	COMMAND_UNION_CONVERSION(UseImage, use_image)
 	COMMAND_UNION_CONVERSION(DrawMesh, draw_mesh)
+	COMMAND_UNION_CONVERSION(SetView, set_view)
 	COMMAND_UNION_CONVERSION(Custom, custom)
 };
 
@@ -342,11 +349,11 @@ static inline void extract_clip_planes(const glm::mat4 &p, float *p_near, float 
 	if (p_far) *p_far = far_plane;
 }
 
-static inline PassData pass_data_from_view(const View &view, glm::uvec2 resolution)
+static inline PassInfoGPU pass_data_from_view(const View &view, glm::uvec2 resolution)
 {
 	glm::vec2 res = glm::vec2(resolution);
 
-	PassData data = {
+	PassInfoGPU data = {
 		.p = view.p,
 		.v = view.v,
 		.pv = view.pv,

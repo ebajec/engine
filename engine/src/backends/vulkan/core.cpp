@@ -522,7 +522,7 @@ PassID begin_gfx_pass(GfxContext *ctx, const GfxPassInfo *info)
 		return EV2_NULL_HANDLE(Pass);
 	}
 
-	gfx->pass_data_idx = frame->gpu_pass_info.add(
+	gfx->pass_info_idx = frame->gpu_pass_info.add(
 		pass_data_from_view(*view_data, resolve_pass_resolution(ctx, info)));
 
 	pass->node.gfx = std::move(gfx);
@@ -723,6 +723,18 @@ void cmd_push_constant(
 	UserPass *pass = EV2_TYPE_PTR_CAST(UserPass, pass_id);
 	GfxPipeline *pipeline = pass->ctx->get_gfx_pipeline(pipeline_id);
 	cmd_push_constant_internal(pass, &pipeline->base, offset, size, data);
+}
+
+void cmd_set_view(PassID pass_id, ViewID view, Rect rect)
+{
+	check_input(pass_id);
+	check_input(pipeline_id);
+
+	UserPass *pass = EV2_TYPE_PTR_CAST(UserPass, pass_id);
+	pass->node.usr_commands.push_back(CmdSetView{
+		.view = view,
+		.rect = rect
+	});
 }
 
 void cmd_dispatch(
@@ -976,7 +988,8 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 	VkDescriptorBufferInfo 
 		mesh_info_buffer_info,
 		transform_buffer_info, 
-		material_buffer_info;
+		material_buffer_info,
+		pass_buffer_info;
 	std::vector<VkWriteDescriptorSet> writes;
 	writes.reserve(8);
 
@@ -989,7 +1002,7 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 
 		writes.push_back(VkWriteDescriptorSet{
 			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-			.dstSet = frame->descriptor_set,
+			.dstSet = frame->frame_set,
 			.dstBinding = EV2_MESH_INFO_BINDING,
 			.dstArrayElement = 0,
 			.descriptorCount = 1,
@@ -1007,7 +1020,7 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 
 		writes.push_back(VkWriteDescriptorSet{
 			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-			.dstSet = frame->descriptor_set,
+			.dstSet = frame->frame_set,
 			.dstBinding = EV2_TRANSFORM_BINDING,
 			.dstArrayElement = 0,
 			.descriptorCount = 1,
@@ -1025,7 +1038,7 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 
 		writes.push_back(VkWriteDescriptorSet{
 			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-			.dstSet = frame->descriptor_set,
+			.dstSet = frame->frame_set,
 			.dstBinding = EV2_MATERIAL_BINDING,
 			.dstArrayElement = 0,
 			.descriptorCount = 1,
@@ -1038,38 +1051,21 @@ static void update_builtin_descriptor_sets(GfxContext *ctx, FrameContext *frame)
 
 	if (frame->gpu_pass_info.buffer.is_valid()) {
 		Buffer *buf = ctx->get_buffer(frame->gpu_pass_info.buffer);
+		pass_buffer_info = {
+			.buffer = buf->buffer,
+			.offset = 0,
+			.range = sizeof(PassInfoGPU)
+		};
 
-		buffer_infos.reserve(fg->nodes.size());
-		writes.reserve(fg->nodes.size());
-
-		for (const ev2::PassNode &pass : fg->nodes) {
-			if (!pass.gfx)
-				continue;
-
-			buffer_infos.push_back(VkDescriptorBufferInfo{
-				.buffer = buf->buffer,
-				.offset = frame->gpu_pass_info.get_offset(pass.gfx->pass_data_idx),
-				.range = frame->gpu_pass_info.stride
-			});
-		}
-
-		// Filled in a second pass so the pBufferInfo pointers stay valid: the
-		// vector must not reallocate between taking a pointer and the call.
-		size_t i = 0;
-		for (const ev2::PassNode &pass : fg->nodes) {
-			if (!pass.gfx)
-				continue;
-
-			writes.push_back(VkWriteDescriptorSet{
-				.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-				.dstSet = pass.gfx->descriptor_set,
-				.dstBinding = 0,
-				.dstArrayElement = 0,
-				.descriptorCount = 1,
-				.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-				.pBufferInfo = &buffer_infos[i++]
-			});
-		}
+		writes.push_back(VkWriteDescriptorSet{
+			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+			.dstSet = frame->pass_set,
+			.dstBinding = EV2_PER_PASS_UBO_BINDING,
+			.dstArrayElement = 0,
+			.descriptorCount = 1,
+			.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+			.pBufferInfo = &pass_buffer_info,
+		});
 	}
 
 	if (!writes.empty()) {

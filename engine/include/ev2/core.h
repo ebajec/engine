@@ -585,6 +585,9 @@ struct GfxPassInfo
 	bool clear_color : 1 = true;
 	bool clear_depth : 1 = true;
 
+	float depth_clear_value = 1.f;
+	float color_clear_value[4] = {0.f, 0.f, 0.f, 1.f};
+
 	const char *name = nullptr;
 };
 
@@ -626,6 +629,9 @@ void cmd_push_constant(PassID pass_id, GfxPipelineID pipeline_id,
 					   uint32_t offset, uint32_t size, void *data);
 void cmd_push_constant(PassID pass_id, ComputePipelineID pipeline_id, 
 					   uint32_t offset, uint32_t size, void *data);
+
+// @brief Override the view
+void cmd_set_view(PassID pass_id, ViewID view, Rect rect);
 
 // @brief Draw instance_count instances of mesh, starting at first_instance
 // (gl_InstanceIndex = first_instance + i). A null MeshID draws the default

@@ -8,6 +8,9 @@ layout (push_constant) uniform PC {
 	DrawInstanceBuffer inst;
 } pc;
 
+layout (location = 0) out vec2 out_uv;
+layout (location = 1) flat out uint out_base_color_tex;
+
 void main()
 {
 	int inst_id = gl_InstanceIndex;

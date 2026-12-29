@@ -13,11 +13,11 @@ set -euo pipefail
 #   EV2_CORE_MOUNT   path of the core mount (default: <repo>/resource)
 #   EV2_MOUNTS       name:path[,name:path...] (optional)
 #
-# Usage: ./compile_shaders.sh [-f] [OUTPUT_DIR]
+# Usage: scripts/compile_shaders.sh [-f] [OUTPUT_DIR]
 #   -f           recompile everything
 #   OUTPUT_DIR   default: <repo>/build/spirv
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE_MOUNT_NAME="core"
 
 FORCE_COMPILE=0
@@ -30,7 +30,7 @@ while getopts "f" opt; do
 done
 shift $((OPTIND - 1))
 
-OUTPUT_DIR="${1:-$SCRIPT_DIR/build/spirv}"
+OUTPUT_DIR="${1:-$REPO_DIR/build/spirv}"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(realpath "$OUTPUT_DIR")"
 
@@ -77,7 +77,7 @@ add_mount() {
 	fi
 }
 
-add_mount "$CORE_MOUNT_NAME" "${EV2_CORE_MOUNT:-$SCRIPT_DIR/resource}"
+add_mount "$CORE_MOUNT_NAME" "${EV2_CORE_MOUNT:-$REPO_DIR/resource}"
 
 # EV2_MOUNTS: comma separated name:path pairs; empty entries (e.g. a trailing
 # comma) are skipped. Split on the first ':' only, so paths may contain ':'.

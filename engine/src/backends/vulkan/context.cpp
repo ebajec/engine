@@ -964,6 +964,10 @@ static ev2::Result create_static_descriptor_pool(ev2::GfxContext *ctx, VkDescrip
 			.type = VK_DESCRIPTOR_TYPE_SAMPLER,
 			.descriptorCount = 32,
 		},
+		VkDescriptorPoolSize{
+			.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+			.descriptorCount = 16,
+		},
 	};
 
 	VkDescriptorPoolCreateInfo create_info = {
@@ -1036,21 +1040,23 @@ static ev2::Result create_bindless_descriptors(ev2::GfxContext *ctx)
 
 }
 
-static ev2::Result create_frame_descriptor_set(ev2::GfxContext *ctx, FrameContext *frame)
+static ev2::Result create_frame_descriptor_sets(ev2::GfxContext *ctx, FrameContext *frame)
 {
 
-	VkDescriptorSetLayout layout = 
-		ctx->get_base_descriptor_set_layout(EV2_BASE_SET_PER_FRAME); 
+	VkDescriptorSetLayout layouts[2] = {
+		ctx->get_base_descriptor_set_layout(EV2_BASE_SET_PER_FRAME), 
+		ctx->get_base_descriptor_set_layout(EV2_BASE_SET_PER_PASS) 
+	};
 
 	VkDescriptorSetAllocateInfo alloc_info = {
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
 		.descriptorPool = ctx->static_descriptor_pool,
-		.descriptorSetCount = 1,
-		.pSetLayouts = &layout 
+		.descriptorSetCount = sizeof(layouts)/sizeof(layouts[0]),
+		.pSetLayouts = layouts 
 	};
 
 	VkResult vk_result = 
-		vkAllocateDescriptorSets(ctx->device, &alloc_info, &frame->descriptor_set);
+		vkAllocateDescriptorSets(ctx->device, &alloc_info, &frame->frame_set);
 
 	if (vk_result != VK_SUCCESS)
 		return ev2::EINIT_FAILED;
@@ -1066,7 +1072,7 @@ static ev2::Result create_frame_descriptor_set(ev2::GfxContext *ctx, FrameContex
 	VkWriteDescriptorSet writes[] = {
 		VkWriteDescriptorSet{
 			.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-			.dstSet = frame->descriptor_set,
+			.dstSet = frame->frame_set,
 			.dstBinding = EV2_FRAME_INFO_BINDING,
 			.dstArrayElement = 0,
 			.descriptorCount = 1,
@@ -1110,7 +1116,7 @@ static ev2::Result create_frame_context(ev2::GfxContext *ctx,
 	uint64_t ubo_offset_alignment = 
 		ctx->caps.limits.minUniformBufferOffsetAlignment;
 
-	frame->gpu_pass_info = GPUPool<ev2::PassData>(
+	frame->gpu_pass_info = GPUPool<ev2::PassInfoGPU>(
 		(size_t)ubo_offset_alignment,
 		ev2::BUFFER_USAGE_TRANSFER_DST_BIT |
 		ev2::BUFFER_USAGE_UNIFORM_BUFFER_BIT
@@ -1137,7 +1143,7 @@ static ev2::Result create_frame_context(ev2::GfxContext *ctx,
 			return ev2::EINIT_FAILED;
 	}
 
-	result = create_frame_descriptor_set(ctx, frame);
+	result = create_frame_descriptor_sets(ctx, frame);
 
 	if (result != ev2::SUCCESS)
 		return ev2::EINIT_FAILED;

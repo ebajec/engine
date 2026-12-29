@@ -162,7 +162,7 @@ vec3 calc_directional_shadow_light(in MaterialPatch m, in DirectionalShadowLight
 
 	const float tex_scale = l.tex_scale;
 
-	vec4 clip = l.T * vec4(m.pos + 2.0 * sin_tht * tex_scale * m.N_geom, 1);
+	vec4 clip = l.T * vec4(m.pos + 2.2 * sin_tht * tex_scale * m.N_geom, 1);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = vec2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
 	float ref = ndc.z - bias;

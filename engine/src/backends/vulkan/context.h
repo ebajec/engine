@@ -193,7 +193,7 @@ struct FrameContext
 	std::deque<UserPass> pending_passes;
 
 	// One entry per graphics pass recorded this frame.
-	GPUPool<PassData> gpu_pass_info;
+	GPUPool<PassInfoGPU> gpu_pass_info;
 
 	std::vector<TransientCommands> commands;
 
@@ -204,7 +204,9 @@ struct FrameContext
 
 	VkDescriptorPool descriptor_pool;
 
-	VkDescriptorSet descriptor_set;
+	VkDescriptorSet frame_set;
+	// each pass indexes into this 
+	VkDescriptorSet pass_set;
 
 	// render target for current swapchain image
 	const ev2::RenderTarget *screen_target;

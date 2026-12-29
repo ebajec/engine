@@ -16,7 +16,8 @@ static void populate_rendering_info(
 	VkRenderingAttachmentInfo *p_stencil_info
 )
 {
-	static float fgb[3] = {0.0f,0.0f,0.0f};
+	const GfxPassInfo &info = pass->info;
+
 	bool has_color = p_target->color_view != VK_NULL_HANDLE;
 	bool has_depth = p_target->depth_view != VK_NULL_HANDLE;
 	bool has_stencil = has_depth;
@@ -28,12 +29,17 @@ static void populate_rendering_info(
 			.imageLayout = VK_IMAGE_LAYOUT_GENERAL,
 			.resolveMode = VK_RESOLVE_MODE_NONE,
 			.resolveImageLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-			.loadOp = pass->info.clear_color ? 
+			.loadOp = info.clear_color ? 
 				VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
 			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
 			.clearValue = VkClearValue{
 				.color = {
-					.float32 = {fgb[0],fgb[0],fgb[0],1.f}
+					.float32 = {
+						info.color_clear_value[0],
+						info.color_clear_value[1],
+						info.color_clear_value[2],
+						info.color_clear_value[3],
+					}
 				}
 			},
 		};
@@ -52,7 +58,7 @@ static void populate_rendering_info(
 			.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
 			.clearValue = VkClearValue{
 				.depthStencil = {
-					.depth = 1.f,
+					.depth = info.depth_clear_value,
 					.stencil = 0
 				}
 			},
@@ -457,6 +463,7 @@ ev2::Result fg_compile(FrameGraph *fg)
 				case PushConstant:
 				case Custom:
 				case Clear:
+				case SetView:
 				case Dispatch: {
 					fg_new_pass_command(node, cmd);
 					break;
@@ -858,9 +865,11 @@ static void fg_record_gfx_pass_begin(FrameGraph*fg, const PassNode &node, VkComm
 	VkPipelineLayout base_layout = ctx->get_base_pipeline_layout(EV2_BASE_SET_PER_PASS);
 	std::array<VkDescriptorSet,3> base_sets = {
 		ctx->bindless_set,
-		frame->descriptor_set,
-		render_pass->descriptor_set,
+		frame->frame_set,
+		frame->pass_set,
 	};
+
+	uint32_t pass_data_offset = node.gfx->pass_info_idx * sizeof(PassInfoGPU);
 
 	VkBindDescriptorSetsInfo info = {
 		.sType = VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO,
@@ -868,8 +877,8 @@ static void fg_record_gfx_pass_begin(FrameGraph*fg, const PassNode &node, VkComm
 		.firstSet = EV2_BASE_SET_BINDLESS,
 		.descriptorSetCount = (uint32_t)base_sets.size(),
 		.pDescriptorSets = base_sets.data(),
-		.dynamicOffsetCount = 0,
-		.pDynamicOffsets = nullptr,
+		.dynamicOffsetCount = 1,
+		.pDynamicOffsets = &pass_data_offset,
 	};
 
 	vkCmdBindDescriptorSets(
@@ -1084,6 +1093,10 @@ static VkResult fg_record_node(FrameGraph*fg, const PassNode &node, VkCommandBuf
 				// TODO: Would there every be a good reason to avoid re-binding every time?
 				vkCmdBindIndexBuffer(cmds, buffer->buffer, ibo_start, idx_type_to_vk(mesh->geom.idx_type));
 				vkCmdDrawIndexed(cmds, mesh->geom.idx_count, cmd.instance_count, 0, 0, cmd.first_instance);
+				break;
+			}
+			case SetView: {
+				log_fatal("Unimplemented");
 				break;
 			}
 			case Custom: {

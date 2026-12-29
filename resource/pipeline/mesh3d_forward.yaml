@@ -1,3 +1,8 @@
 shaders:
   vert: core://shader/mesh3d.vert
   frag: core://shader/mesh3d_forward.frag
+inputAssemblyState:
+  topology: TRIANGLE_LIST
+rasterizationState:
+  cullMode: CULL_MODE_BACK_BIT
+  polygonMode: FILL

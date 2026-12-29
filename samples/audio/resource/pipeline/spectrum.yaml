@@ -1,5 +1,5 @@
 shaders:
   vert: audio://shader/spectrum.vert
   frag: audio://shader/spectrum.frag
-input:
+inputAssemblyState:
   topology: TRIANGLE_STRIP

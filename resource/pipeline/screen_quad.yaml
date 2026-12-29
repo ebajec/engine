@@ -1,7 +1,7 @@
 shaders:
   vert: core://shader/screen_quad2.vert
   frag: core://shader/texture_viewer.frag
-states:
-  cull: back
-  depth_test: less_equal
-  blend: opaque
+rasterizationState:
+  cullMode: BACK
+depthStencilState:
+  depthCompareOp: LESS_OR_EQUAL

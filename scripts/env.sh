@@ -1,3 +1,4 @@
+# Source this from the repository root: . scripts/env.sh
 WORKDIR="$(pwd)"
 
 export LSAN_OPTIONS="suppressions=${WORKDIR}/lsan.supp"

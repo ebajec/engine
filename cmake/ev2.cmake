@@ -1,7 +1,7 @@
 # ev2 build helpers. DEV_CORE_MOUNT and DEV_SHADER_BUILD_MOUNT must be set
 # before this is included.
 
-set(EV2_COMPILE_SHADERS_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../compile_shaders.sh")
+set(EV2_COMPILE_SHADERS_SCRIPT "${CMAKE_CURRENT_LIST_DIR}/../scripts/compile_shaders.sh")
 
 # <include root>/<mount> links to each mount root, so shaders include by vfs
 # path ("core/shader/core.glsl"). compile_shaders.sh maintains the same tree

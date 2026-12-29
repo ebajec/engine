@@ -53,7 +53,7 @@ void main()
 	base.rgb = pow(base.rgb, vec3(2.2));
 	base *= in_base_color_factor;
 
-	if (base.a < 1)
+	if (base.a < 0.5)
 		discard;
 
 	float metallic = 

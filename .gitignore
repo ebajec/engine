@@ -3,6 +3,7 @@ build-*/
 .cache
 .vscode
 .DS_Store
+.dmypy.json
 
 imgui.ini
 

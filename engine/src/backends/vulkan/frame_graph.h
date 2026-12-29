@@ -128,7 +128,7 @@ struct RenderPass
 	VkDescriptorSet descriptor_set;
 
 	// Index into FrameContext::gpu_pass_info.
-	uint32_t pass_data_idx = 0;
+	uint32_t pass_info_idx = 0;
 
 	bool render_to_swapchain() {
 		return !target.is_valid();

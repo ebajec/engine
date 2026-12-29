@@ -1,3 +1,5 @@
 shaders:
   vert: core://shader/mesh3d_depth.vert
   frag: core://shader/mesh3d_depth.frag
+rasterizationState:
+  polygonMode: FILL
