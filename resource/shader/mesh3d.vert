@@ -6,12 +6,16 @@
 layout (location = 0) out vec3 out_pos;
 layout (location = 1) out vec2 out_uv;
 layout (location = 2) out vec3 out_normal;
-layout (location = 3) flat out vec4 out_base_color_factor;
+layout (location = 3) flat out uint out_base_color_factor;
+
 layout (location = 4) flat out uint out_base_color_tex;
 layout (location = 5) flat out uint out_metallic_roughness_tex;
 layout (location = 6) flat out uint out_normal_tex;
-layout (location = 7) flat out float out_metallic_factor;
-layout (location = 8) flat out float out_roughness_factor;
+layout (location = 7) flat out uint out_emissive_tex;
+
+layout (location = 8) flat out float out_metallic_factor;
+layout (location = 9) flat out float out_roughness_factor;
+layout (location = 10) flat out vec3 out_emissive_factor;
 
 layout (push_constant) uniform PC {
 	DrawInstanceBuffer inst;
@@ -45,12 +49,16 @@ void main()
 	out_pos = pos;
 	out_uv = vert.uv;
 	out_normal = normal;
+	out_base_color_factor = material.base_color_factor;
+
 	out_base_color_tex = material.base_color_tex;
 	out_metallic_roughness_tex = material.metallic_roughness_tex;
-	out_base_color_factor = material.base_color_factor;
 	out_normal_tex = material.normal_tex;
+	out_emissive_tex = material.emissive_tex;
+
 	out_metallic_factor = unpackUnorm2x16(material.metallic_roughness_factor).x;
 	out_roughness_factor = unpackUnorm2x16(material.metallic_roughness_factor).y;
+	out_emissive_factor = unpackUnorm4x8(material.emissive_factor).rgb * material.emissive_scale;
 
 	gl_Position = u_pass.pv*vec4(pos, 1);
 }

@@ -231,6 +231,9 @@ BufferID create_buffer(GfxContext *ctx, size_t size, BufferUsageFlags usage,
 void destroy_buffer(GfxContext *ctx, BufferID buf);
 VkDeviceAddress get_buffer_device_address(GfxContext *ctx, BufferID h);
 
+// TODO: Adjust deferred deletion logic so that this will deallocate the id
+BufferID resize_buffer(GfxContext *ctx, BufferID id, size_t size, ev2::BufferUsageFlags usage, size_t align);
+
 //--------------------------------------------------------------------
 // Image
 
@@ -358,18 +361,30 @@ constexpr uint32_t get_vtx_type_align(VertexFormat type)
 //------------------------------------------------------------------------------
 // Material
 
+enum AlphaMode
+{
+	ALPHA_MODE_OPAQUE,
+	ALPHA_MODE_MASK,
+	ALPHA_MODE_BLEND,
+};
+
 struct MaterialInfo
 {
 	float base_color_factor[4] = {1,1,1,1};
-	float metallic_factor = 1.f;
+	float metallic_factor = 0.f;
 	float roughness_factor = 1.f;
+	float emissive_factor[3] = {0,0,0};
+	AlphaMode alpha_mode;
 	ev2::TextureID base_color_tex;
 	ev2::TextureID normal_tex;
 	ev2::TextureID metallic_roughness_tex;
+	ev2::TextureID emissive_tex;
 };
 
 MaterialID create_material(GfxContext *ctx, const MaterialInfo *info); 
 void destroy_material(GfxContext *ctx, MaterialID material);
+
+AlphaMode get_material_alpha_mode(GfxContext *ctx, MaterialID id);
 
 //------------------------------------------------------------------------------
 //
@@ -397,10 +412,31 @@ struct ModelDraw
 	MaterialID material;
 };
 
+struct LocalLight
+{
+	float pos[3];
+	float dir[3];
+	uint32_t color;
+	float cone = -1.f;
+	float intensity;
+	float radius;
+};
+
+struct DirLight
+{
+	float dir[3];
+	uint32_t color;
+	float intensity;
+	float width;
+};
+
 ModelID acquire_model(GfxContext *ctx, const char *path);
 void release_model(GfxContext *ctx, ModelID id);
-void get_model_draws(GfxContext *ctx, ModelID id, const ModelDraw **out, uint32_t *count);
+
 float get_model_radius(GfxContext *ctx, ModelID id);
+void get_model_draws(GfxContext *ctx, ModelID id, const ModelDraw **out, uint32_t *count);
+void get_model_dir_lights(GfxContext *ctx, ModelID id, const DirLight **out, uint32_t *count);
+void get_model_loc_lights(GfxContext *ctx, ModelID id, const LocalLight **out, uint32_t *count);
 
 //------------------------------------------------------------------------------
 //

@@ -1,0 +1,18 @@
+shaders:
+  vert: core://shader/mesh3d.vert
+  frag: core://shader/mesh3d_forward_transparent.frag
+colorAttachments:
+  - format: swapchain
+    blendEnable: TRUE
+    srcColorBlendFactor: SRC_ALPHA
+    dstColorBlendFactor: ONE_MINUS_SRC_ALPHA
+    srcAlphaBlendFactor: ONE
+    dstAlphaBlendFactor: ONE_MINUS_SRC_ALPHA
+depthStencilState:
+  depthTestEnable: TRUE
+  depthWriteEnable: FALSE
+inputAssemblyState:
+  topology: TRIANGLE_LIST
+rasterizationState:
+  cullMode: CULL_MODE_BACK_BIT
+  polygonMode: FILL

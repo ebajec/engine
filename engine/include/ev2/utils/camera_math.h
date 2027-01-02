@@ -51,6 +51,21 @@ static inline glm::mat4 camera_proj_3d(float fov_rad, float aspect, float far, f
 	return proj;
 }
 
+static inline glm::mat4 camera_proj_3d_reverse(float fov_rad, float aspect, float near)
+{
+	float tanfov2 = tanf(fov_rad / 2);
+	float ffov = 1.0f/tanfov2;
+
+	glm::mat4 proj = glm::transpose(glm::mat4(
+		glm::vec4(ffov*aspect,0,0,0),
+		glm::vec4(0,ffov,0,0),
+		glm::vec4(0,0,0,-near),
+		glm::vec4(0,0,-1,0)
+	)); 
+
+	return proj;
+}
+
 static inline glm::mat4 camera_proj_2d(float aspect, float scale)
 {
  	return glm::transpose(glm::mat4(

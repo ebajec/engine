@@ -3,9 +3,12 @@
 #extension GL_GOOGLE_include_directive : require
 #include "core/shader/core.glsl"
 #include "core/shader/common.glsl"
+#include "core/shader/lighting.glsl"
 
 layout (push_constant) uniform PC {
 	DrawInstanceBuffer inst;
+	ShadowViewBuffer shadows;
+	uint view;
 } pc;
 
 layout (location = 0) out vec2 out_uv;
@@ -24,6 +27,6 @@ void main()
 
 	vec3 pos = (T * vec4(vert.pos, 1)).xyz; 
 
-	gl_Position = u_pass.pv*vec4(pos, 1);
+	gl_Position = pc.shadows[pc.view].v.T*vec4(pos, 1);
 }
 

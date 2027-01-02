@@ -56,11 +56,15 @@ struct MeshInfo
 
 struct MaterialInfo
 {
-	vec4 base_color_factor;
+	uint base_color_factor; // 4-components unorm
+	uint metallic_roughness_factor;
+	uint emissive_factor; // 4-components* unorm (first 3 used)
+	float emissive_scale;
+
 	uint base_color_tex;
 	uint metallic_roughness_tex;
 	uint normal_tex;
-	uint metallic_roughness_factor;
+	uint emissive_tex;
 };
 
 struct FrameInfo

@@ -1278,7 +1278,7 @@ static ev2::Result create_device_resources(ev2::GfxContext *ctx)
 
 	// White, sampling the default texture (bindless slot 0)
 	ctx->material_info.place(0, MaterialGPU{
-		.base_color_factor = {1, 1, 1, 1},
+		.base_color_factor = 0xFFFFFFFF,
 		.base_color_tex = 0
 	});
 

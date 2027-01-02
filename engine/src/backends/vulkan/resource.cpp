@@ -3,6 +3,7 @@
 
 #include "imgui/inspector.h"
 #include <glm/gtc/packing.hpp>
+#include <glm/packing.hpp>
 
 namespace ev2 {
 
@@ -49,6 +50,18 @@ BufferID create_buffer(GfxContext *ctx, size_t size, BufferUsageFlags usage, siz
 
 	BufferID id = ctx->emplace_buffer(std::move(buf)); 
 	return id; 
+}
+
+BufferID resize_buffer(GfxContext *ctx, BufferID id, size_t size, ev2::BufferUsageFlags usage, size_t align)
+{
+	Buffer* buf = id.is_valid() ? ctx->get_buffer(id) : nullptr;
+
+	if (!buf || buf->size < size) {
+		if (id.is_valid())
+			ev2::destroy_buffer(ctx, id);
+		return ev2::create_buffer(ctx, size, usage);
+	}
+	return id;
 }
 
 void destroy_buffer_internal(GfxContext *ctx, TaggedResource resource)
@@ -487,18 +500,25 @@ void get_texture_dims(GfxContext *ctx, TextureID h_tex, uint32_t *w, uint32_t *h
 //------------------------------------------------------------------------------
 // Materials
 
-static MaterialGPU get_material_gpu(GfxContext *ctx, const Material &material)
+static MaterialGPU get_material_gpu(GfxContext *ctx, const MaterialInfo &material)
 {
+	const float* f = material.emissive_factor;
+	float scale = std::max({f[0],f[1],f[2],1.f});
+
 	MaterialGPU gpu_material{
+		.base_color_factor = glm::packUnorm4x8(glm::make_vec4(material.base_color_factor)),
+		.metallic_roughness_factor = 
+			(uint32_t)glm::packUnorm1x16(material.metallic_factor) |
+			((uint32_t)glm::packUnorm1x16(material.roughness_factor) << 16),
+		.emissive_factor = glm::packUnorm4x8(
+			glm::vec4(glm::make_vec3(material.emissive_factor)/scale,1)),
+		.emissive_scale = scale,
+
 		.base_color_tex = get_bindless_handle(ctx, material.base_color_tex),
 		.metallic_roughness_tex = get_bindless_handle(ctx, material.metallic_roughness_tex),
 		.normal_tex = get_bindless_handle(ctx, material.normal_tex),
-		.metallic_roughness_factor = 
-			(uint32_t)glm::packUnorm1x16(material.metallic_factor) |
-			((uint32_t)glm::packUnorm1x16(material.roughness_factor) << 16)
+		.emissive_tex = get_bindless_handle(ctx, material.emissive_tex)
 	};
-	memcpy(gpu_material.base_color_factor, material.base_color_factor, 
-		sizeof(material.base_color_factor));
 
 	return gpu_material;
 }
@@ -506,16 +526,10 @@ static MaterialGPU get_material_gpu(GfxContext *ctx, const Material &material)
 MaterialID create_material(GfxContext *ctx, const MaterialInfo *info) 
 {
 	Material material{
-		.metallic_factor = info->metallic_factor,
-		.roughness_factor = info->roughness_factor,
-		.base_color_tex = info->base_color_tex,
-		.metallic_roughness_tex = info->metallic_roughness_tex,
-		.normal_tex = info->normal_tex,
+		.info = *info
 	};
 
-	memcpy(material.base_color_factor, info->base_color_factor, sizeof(info->base_color_factor));
-
-	MaterialGPU gpu = get_material_gpu(ctx, material);
+	MaterialGPU gpu = get_material_gpu(ctx, material.info);
 
 	// GPU index == pool slot
 	MaterialID id = ctx->emplace_material(std::move(material));
@@ -535,6 +549,12 @@ void destroy_material(GfxContext *ctx, MaterialID material)
 	// Stale ids read the default material (index 0) until the slot is reused
 	ctx->material_info.place(material.id, ctx->material_info.data[0]);
 	ctx->material_pool->deallocate(to_pool_id(material));
+}
+
+AlphaMode get_material_alpha_mode(GfxContext *ctx, MaterialID id)
+{
+	Material *material = ctx->get_material(id);
+	return material->info.alpha_mode;
 }
 
 //-----------------------------------------------------------------------------

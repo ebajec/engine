@@ -1,6 +1,9 @@
 shaders:
   vert: core://shader/mesh3d.vert
   frag: core://shader/mesh3d_forward.frag
+colorAttachments:
+  - format: swapchain
+    blendEnable: FALSE
 inputAssemblyState:
   topology: TRIANGLE_LIST
 rasterizationState:

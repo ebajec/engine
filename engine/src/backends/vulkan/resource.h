@@ -256,6 +256,7 @@ struct Buffer
 	VkBuffer buffer;
 	VmaAllocation allocation;
 	size_t size;
+	VkBufferUsageFlags usage;
 };
 
 struct Image
@@ -301,21 +302,20 @@ struct Texture
 };
 
 struct Material{
-	float base_color_factor[4];
-	float metallic_factor;
-	float roughness_factor;
-	TextureID base_color_tex;
-	TextureID metallic_roughness_tex;
-	TextureID normal_tex;
+	MaterialInfo info;
 };
 
 struct alignas(16) MaterialGPU
 {
-	float base_color_factor[4];
+	uint32_t base_color_factor; // 4-components unorm
+	uint32_t metallic_roughness_factor = 0xFFFF0000;
+	uint32_t emissive_factor; // 4-components unorm (first 3 used)
+	float emissive_scale;
+
 	uint32_t base_color_tex;
 	uint32_t metallic_roughness_tex;
 	uint32_t normal_tex;
-	uint32_t metallic_roughness_factor = 0xFFFF0000;
+	uint32_t emissive_tex;
 };
 static_assert(sizeof(MaterialGPU) == 32);
 

@@ -11,7 +11,7 @@ struct MotionCamera : public ICameraController
 	float fov = 60.f;
 	float sensitivity = 0.05f;
 	float far_plane = 1e2f;
-	float near_plane = 1e-3f;
+	float near_plane = 1e-1f;
 	float speed = 1.0;
 
 	float tht = 0.0;

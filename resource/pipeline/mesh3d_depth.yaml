@@ -3,3 +3,5 @@ shaders:
   frag: core://shader/mesh3d_depth.frag
 rasterizationState:
   polygonMode: FILL
+depthStencilState:
+  depthCompareOp: GREATER_OR_EQUAL

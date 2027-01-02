@@ -1,7 +1,14 @@
 #ifndef EV2_LIGHTING_GLSL
 #define EV2_LIGHTING_GLSL
 
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_nonuniform_qualifier : require
+
+#include "core.glsl"
+
 #define PI 3.141592654
+
+#define NO_SHADOW 0xFFFFFFFF
 
 struct MaterialPatch
 {
@@ -12,6 +19,61 @@ struct MaterialPatch
 	vec4 base;
 	float metallic;
 	float roughness;
+};
+
+struct LocalLight
+{
+	vec3 pos;
+	float radius;
+	vec3 dir;
+	uint color;
+	uint shadow;
+	float cone;
+	float intensity;
+	uint pad;
+};
+
+struct DirLight
+{
+	vec3 dir;
+	uint color;
+	uint shadow;
+	float intensity;
+	uint _pad[2];
+};
+
+struct ShadowView
+{
+	mat4 T;
+	vec2 uv_scale;
+	vec2 uv_offset;
+	uint map;
+	float tex_scale;
+	uint _pad[2];
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer ShadowViewBuffer
+{
+	ShadowView v;
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer DirLightBuffer
+{
+	DirLight v;
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer LocalLightBuffer
+{
+	LocalLight v;
+};
+
+layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer LightBuffer
+{
+	uint num_loc_lights;
+	uint num_dir_lights;
+	LocalLightBuffer loc_lights;
+	DirLightBuffer dir_lights;
+	ShadowViewBuffer shadows;
 };
 
 float D_GGX(float a2, float NH)
@@ -62,52 +124,7 @@ vec3 ambient_brdf(in MaterialPatch m)
     return c_diff * (1 - F0) + F0 * AB.x + AB.y;
 }
 
-struct PointLight
-{
-	vec3 pos;
-	vec3 color;	
-	float intensity;
-};
-
-vec3 calc_point_light(in MaterialPatch m, in PointLight light)
-{
-	vec3 r = vec3(light.pos - m.pos);
-	vec3 radiance = (light.intensity * PI / dot(r,r)) * light.color;
-	return brdf(m, normalize(r)) * radiance;
-}
-
-struct DirectionalLight
-{
-	vec3 dir;
-	vec3 color;	
-	float intensity;
-};
-
-vec3 calc_directional_light(in MaterialPatch m, in DirectionalLight light)
-{
-	vec3 radiance = light.intensity * PI * light.color;
-	return brdf(m, -light.dir) * radiance;
-}
-
-struct DirectionalShadowLightGPU
-{
-	mat4 T;
-	vec3 dir;
-	float intensity;
-	uint color;
-	uint map;
-	uint near_far;
-	float tex_scale;
-};
-
-layout (buffer_reference, std430, buffer_reference_align = 16) readonly buffer LightBuffer
-{
-	int count;
-	uint _pad[3];
-	DirectionalShadowLightGPU data[];
-};
-
-float sample_shadow(uint map, vec2 uv, float ref)
+float sample_shadow1x1(uint map, vec2 uv, float ref)
 {
 	return textureLod(u_shadows[nonuniformEXT(map)], vec3(uv, ref), 0);
 }
@@ -149,28 +166,78 @@ float sample_shadow_tent5(uint map, vec2 uv, float ref)
         return sum / 144.0;
 }
 
-vec3 calc_directional_shadow_light(in MaterialPatch m, in DirectionalShadowLightGPU l)
+// TODO: Handle boundaries between atlas regions
+float get_shadow(in LightBuffer buf, uint id, vec3 P, vec3 N, vec3 L)
 {
+	if (id == NO_SHADOW)
+		return 1.f;
+
+	ShadowView shadow = buf.shadows[id].v;
+
 	const float bias = 1e-6;
 
-	float prod = min(dot(m.N_geom, -l.dir), 1);
+	float prod = min(dot(N, -L), 1);
 
 	if (prod < 0)
-		return vec3(0);
+		return 0;
 
 	float sin_tht = sqrt(1 - prod*prod);
 
-	const float tex_scale = l.tex_scale;
+	const float tex_scale = shadow.tex_scale;
 
-	vec4 clip = l.T * vec4(m.pos + 2.2 * sin_tht * tex_scale * m.N_geom, 1);
+	vec4 clip = shadow.T * vec4(P + 2.2 * sin_tht * tex_scale * N, 1);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = vec2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
-	float ref = ndc.z - bias;
+	float ref = ndc.z + bias;
 
-	float s = sample_shadow_tent5(l.map, uv, ref);
+	if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1))))
+        return 0;
+
+	uv = shadow.uv_offset + uv * shadow.uv_scale;
+
+	return sample_shadow_tent5(shadow.map, uv, ref);
+}
+
+vec3 calc_directional_light(in MaterialPatch m, in LightBuffer buf, in DirLight l)
+{
+	float s = get_shadow(buf, l.shadow, m.pos, m.N_geom, l.dir);
 
 	vec3 radiance = s * l.intensity * PI * unpackUnorm4x8(l.color).rgb;
 	return brdf(m, -l.dir) * radiance;
+}
+
+vec3 calc_point_light(in MaterialPatch m, in LightBuffer buf, in LocalLight l)
+{
+	vec3 r = vec3(l.pos - m.pos);
+	float d_sq = dot(r,r);
+	float factor = clamp(1.f - d_sq/(l.radius * l.radius), 0.f, 1.f);
+
+	if (factor == 0.f)
+		return vec3(0);
+
+	vec3 L = normalize(r);
+
+	float cone = float(dot(L, l.dir) > l.cone); 
+
+	float s = cone * get_shadow(buf, l.shadow, m.pos, m.N_geom, l.dir);
+
+	vec3 radiance = factor * s * l.intensity / max(d_sq, 1e-4) * unpackUnorm4x8(l.color).rgb;
+	return brdf(m, L) * radiance;
+}
+
+vec3 calc_light(in MaterialPatch m, in LightBuffer lights)
+{
+	vec3 c = vec3(0);
+
+	for (uint i = 0; i < lights.num_loc_lights; ++i) {
+		c += calc_point_light(m, lights, lights.loc_lights[i].v);
+	}
+
+	for (uint i = 0; i < lights.num_dir_lights; ++i) {
+		c += calc_directional_light(m, lights, lights.dir_lights[i].v);
+	}
+
+	return c;
 }
 
 #endif //EV2_LIGHTING_GLSL

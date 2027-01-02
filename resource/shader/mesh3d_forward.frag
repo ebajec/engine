@@ -5,16 +5,21 @@
 
 #include "core/shader/core.glsl"
 #include "core/shader/lighting.glsl"
+#include "core/shader/frag_utils.glsl"
 
 layout (location = 0) in vec3 in_pos;
 layout (location = 1) in vec2 in_uv;
 layout (location = 2) in vec3 in_normal;
-layout (location = 3) flat in vec4 in_base_color_factor;
+layout (location = 3) flat in uint in_base_color_factor;
+
 layout (location = 4) flat in uint in_base_color_tex;
 layout (location = 5) flat in uint in_metallic_roughness_tex;
 layout (location = 6) flat in uint in_normal_tex;
-layout (location = 7) flat in float in_metallic_factor;
-layout (location = 8) flat in float in_roughness_factor;
+layout (location = 7) flat in uint in_emissive_tex;
+
+layout (location = 8) flat in float in_metallic_factor;
+layout (location = 9) flat in float in_roughness_factor;
+layout (location = 10) flat in vec3 in_emissive_factor;
 
 layout (location = 0) out vec4 out_color;
 
@@ -23,35 +28,13 @@ layout (push_constant) uniform PC {
 	LightBuffer lights;
 } pc;
 
-#define SUN normalize(-vec3(1, 1, 1))
-
-vec3 perturb_normal(vec3 N, vec3 p, vec2 uv, vec3 n_ts)
-{
-	vec2 uv_x = dFdx(uv), uv_y = dFdy(uv);
-	vec3 p_x = dFdx(p), p_y = dFdy(p);
-
-	vec3 Su = p_x * uv_y.y - p_y * uv_x.y;
-	vec3 Sv = p_y * uv_x.x - p_x * uv_y.x;
-
-	vec3 T = cross(Sv, N);
-	vec3 B = cross(N, Su);
-	
-	float det = dot(N, cross(p_x, p_y));
-	float norm2 = max(dot(T,T), dot(B,B));
-
-	if (norm2 == 0)
-		return N;
-
-	return normalize((sign(det) / sqrt(norm2)) * (T * n_ts.x - B * n_ts.y) + N * n_ts.z); 
-}
-
 void main()
 {
 	vec4 base = 
 		texture(u_textures[nonuniformEXT(in_base_color_tex)], in_uv); 
 
 	base.rgb = pow(base.rgb, vec3(2.2));
-	base *= in_base_color_factor;
+	base *= unpackUnorm4x8(in_base_color_factor);
 
 	if (base.a < 0.5)
 		discard;
@@ -75,14 +58,15 @@ void main()
 	MaterialPatch m = MaterialPatch(
 		in_pos, N, N_geom, V, base, metallic, roughness);
 
-	vec3 color = vec3(0);
+	vec3 emissive = in_emissive_factor *
+		pow(texture(u_textures[nonuniformEXT(in_emissive_tex)], in_uv).rgb,vec3(2.2));
 
-	for (int i = 0; i < pc.lights.count; ++i) {
-		color += calc_directional_shadow_light(m, pc.lights.data[i]);
-	}
+	vec3 light = calc_light(m, pc.lights);
+	vec3 ambient = ambient_brdf(m) * 0.01;
 
-	vec3 ambient = ambient_brdf(m) * 0.04;
+	vec3 color = emissive + ambient + light;
+	color = vec3(1) - exp(-color);
 
-	out_color = vec4(color + ambient, 1);
+	out_color = vec4(color, 1.f);
 }
 

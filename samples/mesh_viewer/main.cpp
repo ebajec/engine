@@ -19,9 +19,9 @@
 #include <memory>
 #include <cstdlib>
 #include <cstring>
-#include <numeric>
 #include <filesystem>
 #include <algorithm>
+#include <queue>
 
 #include "cgltf.h"
 #include "stb_image.h"
@@ -232,138 +232,88 @@ struct alignas(16) DrawInstanceGPU
 };
 static_assert(sizeof(DrawInstanceGPU) == 16);
 
-struct DirectionalShadowLight
+static constexpr uint32_t NO_SHADOW = 0xFFFFFFFF;
+
+struct alignas(16) LocalLightGPU
 {
 	glm::vec3 pos;
+	float radius;
 	glm::vec3 dir;
 	uint color;
+	uint shadow;
+	float cone;
 	float intensity;
-	float near;
-	float far;
-	float r;
+	uint _pad;
 };
+static_assert(offsetof(LocalLightGPU, dir) == 16);
+static_assert(sizeof(LocalLightGPU) == 48);
 
-struct alignas(16) DirectionalShadowLightGPU
+struct alignas(16) DirLightGPU
 {
-	float T[4][4];
-	float dir[3];
-	float intensity;
+	glm::vec3 dir;
 	uint color;
-	uint map;
-	uint near_far;
-	float tex_scale;
+	uint shadow;
+	float intensity;
+	uint _pad[2];
 };
 
-struct alignas(16) LightBufferHeaderGPU
+struct alignas(16) ShadowViewGPU
 {
-	int count;
-	uint _pad[3];
+	glm::mat4 T;
+	glm::vec2 uv_scale;
+	glm::vec2 uv_offset;
+	uint map;
+	float tex_scale;
+	uint _pad[2];
 };
 
-struct SceneContext
+struct alignas(16) LightBufferGPU
+{
+	uint num_loc_lights;
+	uint num_dir_lights;
+	VkDeviceAddress loc_lights;
+	VkDeviceAddress dir_lights;
+	VkDeviceAddress shadows;
+};
+
+enum LightType
+{
+	LIGHT_TYPE_LOCAL,
+	LIGHT_TYPE_DIRECTIONAL,
+};
+
+struct ShadowRequest
+{
+	uint32_t first_view : 16;
+	uint32_t num_views : 8;
+	LightType type : 8;
+	float radius;
+	glm::vec3 pos;
+	float weight;
+};
+
+struct DrawList
 {
 	std::unordered_map<ev2::MeshID, uint32_t> index_map;
 	std::vector<ev2::MeshID> mesh_ids;
 	std::vector<uint32_t> mesh_counts;
 	std::vector<uint32_t> mesh_starts;
 	std::vector<DrawInstanceGPU> instances;
-
-	std::vector<ev2::ViewID> light_views;
-	std::vector<DirectionalShadowLight> lights;
-
-	size_t instance_buffer_size = 0;
 	ev2::BufferID instance_buffer {};
 
-	ev2::RenderTargetID shadow_target;
-	ev2::TextureID shadow_atlas;
-
-	ev2::BufferID light_buffer {};
-	size_t light_buffer_size = 0;
+	bool dirty = false;
 
 	ev2::GfxContext *ctx;
-	
-	static constexpr uint32_t shadow_res = 4096;
 
-	SceneContext(ev2::GfxContext *ctx) : ctx(ctx) {
-		shadow_target = ev2::create_render_target(ctx, shadow_res, shadow_res,
-			ev2::RENDER_TARGET_CREATE_DEPTH_BIT);
-		ev2::ImageID image = ev2::get_render_target_depth_image(shadow_target);
-		ev2::set_image_name(ctx, image, "shadow_atlas");
+	DrawList(ev2::GfxContext *in_ctx) : ctx(in_ctx) {} 
 
-		VkSamplerCreateInfo create_info = {
-			.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-			.flags = 0,
-			.magFilter = VK_FILTER_LINEAR,
-			.minFilter = VK_FILTER_LINEAR,
-			.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-			.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
-			.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
-			.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
-			.mipLodBias = 0.f,
-			.anisotropyEnable = false,
-			.compareEnable = true,
-			.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL,
-			.minLod = 0.f,
-			.maxLod = VK_LOD_CLAMP_NONE,
-			.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
-			.unnormalizedCoordinates = false,
-		};
-		shadow_atlas = ev2::create_texture(ctx, image, &create_info);
+	bool ready() {
+		return !dirty;
 	}
 
-	void clear_lights()
-	{
-		if (light_buffer.is_valid())
-			ev2::destroy_buffer(ctx, light_buffer);
-		light_buffer = {};
-		light_buffer_size = {};
+	void add(const ev2::ModelDraw &draw, ev2::TransformID T) {
+		dirty = true;
 
-		lights.clear();
-
-		for (ev2::ViewID view : light_views) {
-			ev2::destroy_view(ctx, view);
-		}
-		light_views.clear();
-	}
-
-	void clear_draws()
-	{
-		if (instance_buffer.is_valid())
-			ev2::destroy_buffer(ctx, instance_buffer);
-		instance_buffer = {};
-		instance_buffer_size = 0;
-		instances.clear();
-
-		mesh_counts.clear();
-		mesh_starts.clear();
-		mesh_ids.clear();
-		index_map.clear();
-	}
-
-	void clear()
-	{
-		clear_lights();
-		clear_draws();
-	}
-
-	void add_light(const DirectionalShadowLight &light)
-	{
-		lights.push_back(light);
-		light_views.push_back(ev2::create_view(ctx, nullptr, nullptr));
-	}
-
-	void add_model(const ev2::ModelID model, ev2::TransformID T)
-	{
-		const ev2::ModelDraw *draws;
-		uint32_t count;
-		ev2::get_model_draws(ctx, model, &draws, &count);
-
-		for (uint32_t i = 0; i < count; ++i) {
-			add_draw(draws[i], T);
-		}
-	}
-
-	void add_draw(const ev2::ModelDraw &draw, ev2::TransformID T) {
 		auto [it, inserted] = index_map.emplace(draw.mesh, (uint32_t)index_map.size());
 		if (inserted) {
 			mesh_counts.push_back(0);
@@ -382,55 +332,7 @@ struct SceneContext
 		});
 	}
 
-	void prepare_lights()
-	{
-		if (size_t new_size = sizeof(LightBufferHeaderGPU) + lights.size() * sizeof(DirectionalShadowLightGPU);
-			light_buffer_size != new_size) {
-			light_buffer_size = new_size;
-			if (light_buffer.is_valid())
-				ev2::destroy_buffer(ctx, light_buffer);
-			light_buffer = ev2::create_buffer(ctx, new_size, ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT);
-		}
-
-		ev2::UploadContext uc = ev2::begin_upload(ctx, light_buffer_size, 
-			alignof(DirectionalShadowLightGPU));
-
-		*(LightBufferHeaderGPU*)uc.ptr = LightBufferHeaderGPU{
-			.count = (int)lights.size(),
-		};
-
-		DirectionalShadowLightGPU *buf = 
-			(DirectionalShadowLightGPU*)((char*)uc.ptr + sizeof(LightBufferHeaderGPU));
-
-		for (size_t i = 0; i < lights.size(); ++i) {
-
-			const float r = lights[i].r;
-
-			glm::mat4 proj = glm::orthoRH_ZO(-r, r, -r, r, lights[i].near, lights[i].far);
-			glm::mat4 view = glm::lookAt(lights[i].pos, lights[i].pos + lights[i].dir, glm::vec3(0,0,1));
-
-			ev2::update_view(ctx, light_views[i], glm::value_ptr(view), glm::value_ptr(proj));
-
-			glm::mat4 T = proj * view;
-
-			DirectionalShadowLightGPU & gpu_light = buf[i];
-			gpu_light = DirectionalShadowLightGPU{
-				.intensity = lights[i].intensity,
-				.color = lights[i].color,
-				.map = ev2::get_bindless_handle(ctx, shadow_atlas),
-				.near_far = 
-					((uint32_t)glm::packUnorm1x16(lights[i].near) << 16) | 
-					(uint32_t)glm::packUnorm1x16(lights[i].far),
-				.tex_scale = 3.f * r / (float)shadow_res
-			};
-			memcpy(gpu_light.T, glm::value_ptr(T), sizeof(gpu_light.T));
-			memcpy(gpu_light.dir, glm::value_ptr(lights[i].dir), sizeof(gpu_light.dir));
-		}
-
-		ev2::commit_buffer_uploads(ctx, uc, light_buffer, ev2::BufferUpload{.size = light_buffer_size});
-	}
-
-	void prepare_draws()
+	void prepare()
 	{
 		size_t num_meshes = mesh_counts.size();
 		if (!num_meshes)
@@ -444,15 +346,10 @@ struct SceneContext
 			offset += mesh_counts[i];
 		}
 
-		if (size_t new_size = instances.size() * sizeof(DrawInstanceGPU); 
-			instance_buffer_size != new_size) {
-			if (instance_buffer.is_valid()) 
-				ev2::destroy_buffer(ctx, instance_buffer);
+		size_t instance_buffer_size = instances.size() * sizeof(DrawInstanceGPU); 
 
-			instance_buffer_size = new_size;
-			instance_buffer = ev2::create_buffer(ctx, new_size, 
-				ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT, alignof(DrawInstanceGPU));
-		}
+		instance_buffer = ev2::resize_buffer(ctx, instance_buffer, instance_buffer_size,
+									   ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT, alignof(DrawInstanceGPU));
 
 		std::vector<uint32_t> mesh_offsets = mesh_starts;
 
@@ -470,12 +367,24 @@ struct SceneContext
 		}
 		ev2::commit_buffer_uploads(ctx, uc, instance_buffer,
 			ev2::BufferUpload{.size = instance_buffer_size});
+
+		dirty = false;
 	}
 
-	void prepare()
+
+	void clear()
 	{
-		prepare_lights();
-		prepare_draws();
+		if (instance_buffer.is_valid())
+			ev2::destroy_buffer(ctx, instance_buffer);
+		instance_buffer = {};
+		instances.clear();
+
+		mesh_counts.clear();
+		mesh_starts.clear();
+		mesh_ids.clear();
+		index_map.clear();
+
+		dirty = false;
 	}
 
 	void record_draws(ev2::PassID pass, ev2::GfxPipelineID pipeline)
@@ -502,6 +411,442 @@ struct SceneContext
 			ev2::cmd_draw_mesh(pass, mesh_ids[i], mesh_starts[i], mesh_counts[i]);
 		}
 	}
+};
+
+constexpr float morton_x(uint32_t code, int lvl)
+{
+	float x = 0.f;
+	for (; lvl > 0; --lvl) {
+        uint xi = code & 0x1;
+		code >>= 2;
+		x += xi ? 1.f/(float)(1 << lvl) : 0.f;
+	}
+	return x;
+}
+
+constexpr float morton_y(uint32_t code, int lvl)
+{
+	float y = 0.f;
+	for (; lvl > 0; --lvl) {
+        uint yi = code & 0x2;
+		code >>= 2;
+		y += yi ? 1.f/(float)(1 << lvl) : 0.f;
+	}
+	return y;
+}
+
+void cube_faces(glm::vec3 pos, glm::vec3 dir, glm::mat4 out[6])
+{
+	for (int i = 0; i < 6; ++i) {
+		glm::vec3 up = glm::vec3(0,0,1); // TODO: not this
+		out[i] = 
+			camera_proj_3d_reverse(PIf/2, 1, 1e-3) * 
+			glm::lookAt(pos, pos + dir, up);  
+	}
+}
+
+struct LightID
+{
+	uint32_t index : 31;
+	uint32_t type : 1;
+};
+
+struct SceneContext
+{
+	LightBufferGPU light_hdr;
+	std::vector<LocalLightGPU> loc_lights;
+	std::vector<DirLightGPU> dir_lights;
+	std::vector<ShadowViewGPU> shadow_views;
+	std::vector<ShadowRequest> shadow_requests;
+
+	ev2::BufferID light_buffer {};
+
+	ev2::RenderTargetID shadow_target;
+	ev2::TextureID shadow_atlas;
+
+	DrawList opaque, transparent;
+
+	ev2::GfxContext *ctx;
+	
+	static constexpr uint32_t shadow_res = 4096;
+
+	SceneContext(ev2::GfxContext *ctx) : ctx(ctx), opaque(ctx), transparent(ctx) {
+		shadow_target = ev2::create_render_target(ctx, shadow_res, shadow_res,
+			ev2::RENDER_TARGET_CREATE_DEPTH_BIT);
+		ev2::ImageID image = ev2::get_render_target_depth_image(shadow_target);
+		ev2::set_image_name(ctx, image, "shadow_atlas");
+
+		VkSamplerCreateInfo create_info = {
+			.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+			.flags = 0,
+			.magFilter = VK_FILTER_LINEAR,
+			.minFilter = VK_FILTER_LINEAR,
+			.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+			.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER,
+			.mipLodBias = 0.f,
+			.anisotropyEnable = false,
+			.compareEnable = true,
+			.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL,
+			.minLod = 0.f,
+			.maxLod = VK_LOD_CLAMP_NONE,
+			.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK,
+			.unnormalizedCoordinates = false,
+		};
+		shadow_atlas = ev2::create_texture(ctx, image, &create_info);
+	}
+
+	// @param res - requested texel resolution 
+	uint32_t add_shadow(uint32_t num_views, LightType type) {
+		uint32_t id = (uint32_t)shadow_requests.size();
+
+		shadow_requests.push_back({
+			.first_view = (uint32_t)shadow_views.size(),
+			.num_views = num_views,
+			.type = type,
+		});
+
+		uint32_t atlas = ev2::get_bindless_handle(ctx, shadow_atlas); 
+
+		for (int i = 0; i < num_views; ++i)
+			shadow_views.push_back(ShadowViewGPU{
+				.map = atlas,
+			});
+
+		return id;
+	}
+
+	void clear_lights()
+	{
+		if (light_buffer.is_valid())
+			ev2::destroy_buffer(ctx, light_buffer);
+		light_buffer = {};
+
+		loc_lights.clear();
+		dir_lights.clear();
+		shadow_views.clear();
+		shadow_requests.clear();
+	}
+
+	void clear_draws()
+	{
+		opaque.clear();
+		transparent.clear();
+	}
+
+	void clear()
+	{
+		clear_lights();
+		clear_draws();
+	}
+
+	LightID add_light(const ev2::LocalLight &light,
+		ev2::TransformID T = ev2::TRANSFORM_IDENTITY, bool has_shadow = false)
+	{
+		uint32_t shadow = NO_SHADOW;
+		if (has_shadow) {
+			shadow = add_shadow(6, LIGHT_TYPE_LOCAL);
+		}
+
+		uint32_t index = (uint32_t)loc_lights.size();
+		loc_lights.emplace_back(LocalLightGPU{
+			.shadow = shadow
+		});
+
+		LightID id = LightID{index, LIGHT_TYPE_LOCAL}; 
+		update_light(id, light, T);
+
+		return id;
+	}
+
+	void update_light(LightID id, const ev2::LocalLight &light,
+		ev2::TransformID T = ev2::TRANSFORM_IDENTITY) {
+
+		LocalLightGPU & l = loc_lights[id.index];
+
+		glm::vec3 pos = glm::make_vec3(light.pos);
+		glm::vec3 dir = glm::make_vec3(light.dir);
+
+		glm::mat4 M;
+		ev2::get_transform(ctx, T, glm::value_ptr(M));
+
+		float scale = powf(glm::determinant(glm::mat3(M)), 1.f/3.f);
+
+		uint32_t shadow = l.shadow;
+
+		if (shadow != NO_SHADOW) {
+			glm::mat4 cube[6];
+			cube_faces(pos, dir, cube);
+
+			ShadowRequest &req = shadow_requests[shadow];
+
+			req.radius = light.radius;
+			req.pos = pos;
+			for (int i = 0; i < req.num_views; ++i) {
+				cube[i] *= M;
+				shadow_views[req.first_view + i].T = M;
+			}
+		}
+
+		l = LocalLightGPU{
+			.pos = glm::vec3(M * glm::vec4(glm::make_vec3(light.pos), 1.f)),
+			.radius = light.radius * scale,
+			.dir = glm::normalize(glm::mat3(M) * glm::make_vec3(light.dir)),
+			.color = light.color,
+			.shadow = shadow,
+			.cone = light.cone,
+			.intensity = light.intensity * scale * scale,
+		};
+	}
+
+	LightID add_light(const ev2::DirLight &light,
+		ev2::TransformID T = ev2::TRANSFORM_IDENTITY, bool has_shadow = false)
+	{
+		uint32_t shadow = NO_SHADOW;
+		if (has_shadow) {
+			shadow = add_shadow(1, LIGHT_TYPE_DIRECTIONAL);
+		}
+
+		uint32_t index = (uint32_t)dir_lights.size();
+		dir_lights.emplace_back(DirLightGPU{
+			.shadow = shadow
+		});
+		LightID id = LightID{index, LIGHT_TYPE_DIRECTIONAL};
+		update_light(id, light, T);
+		return id;
+	}
+
+	void update_light(LightID id, const ev2::DirLight &light,
+		ev2::TransformID T = ev2::TRANSFORM_IDENTITY)
+	{
+		DirLightGPU &l = dir_lights[id.index];
+
+		glm::mat4 M;
+		ev2::get_transform(ctx, T, glm::value_ptr(M));
+		glm::vec3 dir = glm::normalize(glm::mat3(M) * glm::make_vec3(light.dir)); 
+
+		uint32_t shadow = l.shadow;
+		if (shadow != NO_SHADOW) {
+			float w = light.width;
+			glm::mat4 camera = 
+				glm::orthoRH_ZO(-w, w, -w, w, 2.f*w, 0.f) *
+				glm::lookAt(-w*dir, w * dir, glm::vec3(0,0,1));
+
+			ShadowRequest &req = shadow_requests[shadow];
+
+			req.radius = light.width;
+			shadow_views[req.first_view].T = camera;
+		}
+
+		l = DirLightGPU{
+			.dir = dir,
+			.color = light.color,
+			.shadow = shadow,
+			.intensity = light.intensity,
+		};
+	}
+
+	void add_model(const ev2::ModelID model, ev2::TransformID T)
+	{
+		const ev2::ModelDraw *draws;
+		uint32_t count;
+		ev2::get_model_draws(ctx, model, &draws, &count);
+
+		for (uint32_t i = 0; i < count; ++i) {
+			add_draw(draws[i], T);
+		}
+
+		const ev2::LocalLight *loc_lights;
+		uint32_t num_loc_lights;
+		ev2::get_model_loc_lights(ctx, model, &loc_lights, &num_loc_lights);
+
+		for (uint32_t i = 0; i < num_loc_lights; ++i) {
+			add_light(loc_lights[i], T);
+		}
+
+		const ev2::DirLight *dir_lights;
+		uint32_t num_dir_lights;
+
+		ev2::get_model_dir_lights(ctx, model, &dir_lights, &num_dir_lights);
+		for (uint32_t i = 0; i < num_dir_lights; ++i) {
+			add_light(dir_lights[i], T);
+		}
+	}
+
+	void add_draw(const ev2::ModelDraw &draw, ev2::TransformID T) {
+		ev2::AlphaMode mode = ev2::get_material_alpha_mode(ctx, draw.material);
+		switch (mode) {
+			case ev2::ALPHA_MODE_MASK:
+			case ev2::ALPHA_MODE_OPAQUE:
+				opaque.add(draw, T);
+				break;
+			case ev2::ALPHA_MODE_BLEND:
+				transparent.add(draw, T);
+				break;
+		}
+	}
+
+	void allocate_shadows(const glm::mat4 &view, const glm::mat4 &proj)
+	{
+		glm::vec3 center = glm::inverse(glm::mat3(view)) * glm::vec3(view[3]);
+
+		struct HeapEntry
+		{
+			uint32_t id;
+			float wt;
+			float radius;
+			uint32_t res;
+			uint32_t cells;
+			uint32_t num_rects;
+
+			constexpr bool operator <(const HeapEntry &other) const {
+				return wt / (float)res < other.wt / (float)other.res;
+			}
+		};
+
+		const uint32_t max_tile = shadow_res / 2;
+		const uint32_t min_tile = 32;
+		const uint32_t cell_res = (shadow_res / min_tile);
+		const uint32_t total_cells = cell_res * cell_res;
+		const uint32_t max_lvl = std::bit_width(cell_res) - 1;
+
+		std::priority_queue<HeapEntry> heap;
+
+		uint32_t used_cells = 0;
+
+		for (size_t i = 0; i < shadow_requests.size(); ++i) {
+			const ShadowRequest &req = shadow_requests[i];
+			float r = glm::length(req.pos - center);
+
+			float wt;
+			switch (req.type) {
+				// Directional lights get equal weight
+				case LIGHT_TYPE_DIRECTIONAL:
+					wt = 1.f;
+					break;
+				case LIGHT_TYPE_LOCAL:
+					wt = req.radius / glm::max(r, req.radius); 
+					break;
+			}
+
+			heap.push(HeapEntry{
+				.id = req.first_view,
+				.wt = wt,
+				.radius = req.radius,
+				.res = min_tile,
+				.cells = 1,
+				.num_rects = req.num_views
+			});
+
+			used_cells += req.num_views;
+		}
+
+		struct ReqEntry
+		{
+			uint32_t id;
+			uint32_t cells;
+			uint32_t num_rects;
+			float scale;
+
+			constexpr bool operator < (const ReqEntry &other) const {
+				return cells > other.cells;
+			}
+		};
+		std::vector<ReqEntry> reqs;
+		reqs.reserve(shadow_requests.size());
+
+		while (!heap.empty()) {
+			HeapEntry ent = heap.top();
+			heap.pop();
+
+			// additional space taken if res is doubled 
+			uint32_t extra = 3 * ent.cells * ent.num_rects;
+			if (2 * ent.res > max_tile || used_cells + extra > total_cells) {
+				reqs.push_back(ReqEntry{
+					.id = ent.id,
+					.cells = ent.cells,
+					.num_rects = ent.num_rects,
+					.scale = 3 * ent.radius / ent.res,
+				});
+				continue;
+			}
+
+			used_cells += extra;
+
+			ent.res *= 2;
+			ent.cells *= 4;
+
+			heap.push(ent);
+		}
+
+		std::sort(reqs.begin(), reqs.end());
+
+		uint32_t count = 0;
+
+		const float cell_scale = 1.f / (float)cell_res; 
+
+		for (size_t i = 0; i < reqs.size(); ++i) {
+			const ReqEntry req = reqs[i]; 
+
+			float scale = sqrtf(req.cells);
+
+			for (uint32_t i = 0; i < req.num_rects; ++i) {
+				ShadowViewGPU &view = shadow_views[req.id + i];
+				view.uv_offset = glm::vec2(morton_x(count, max_lvl), morton_y(count, max_lvl));
+				view.uv_scale = glm::vec2(cell_scale * scale, cell_scale * scale);
+				view.tex_scale = req.scale;
+				count += req.cells;
+			}
+		}
+	}
+
+	void prepare_lights(const glm::mat4 &view, const glm::mat4 &proj)
+	{
+		allocate_shadows(view, proj);
+
+		size_t loc_lights_size = loc_lights.size() * sizeof(LocalLightGPU);
+		size_t dir_lights_size = dir_lights.size() * sizeof(DirLightGPU);
+		size_t shadows_size = shadow_views.size() * sizeof(ShadowViewGPU);
+
+		size_t light_buffer_size =
+			sizeof(LightBufferGPU) + 
+			loc_lights_size + 
+			dir_lights_size + 
+			shadows_size;
+
+
+		// [ header ] | [ local lights ] | [ directional lights ] | [ shadows ]
+		light_buffer = ev2::resize_buffer(ctx, light_buffer, light_buffer_size,
+									ev2::BUFFER_USAGE_STORAGE_BUFFER_BIT, 16);
+
+		VkDeviceAddress addr = ev2::get_buffer_device_address(ctx, light_buffer);
+
+		size_t loc_lights_off = sizeof(LightBufferGPU);
+		size_t dir_lights_off = loc_lights_off + loc_lights_size;
+		size_t shadows_off = dir_lights_off + dir_lights_size;
+
+		light_hdr = LightBufferGPU{
+			.num_loc_lights = (uint32_t) loc_lights.size(),
+			.num_dir_lights = (uint32_t) dir_lights.size(),
+			.loc_lights = addr + loc_lights_off,
+			.dir_lights = addr + dir_lights_off,
+			.shadows = addr + shadows_off,
+		};
+
+		ev2::UploadContext uc = ev2::begin_upload(ctx, light_buffer_size, 16);
+		memcpy(uc.ptr, &light_hdr, sizeof(light_hdr));
+		memcpy((char*)uc.ptr + loc_lights_off, loc_lights.data(), loc_lights_size);
+		memcpy((char*)uc.ptr + dir_lights_off, dir_lights.data(), dir_lights_size);
+		memcpy((char*)uc.ptr + shadows_off, shadow_views.data(), shadows_size);
+		ev2::commit_buffer_uploads(ctx, uc, light_buffer, ev2::BufferUpload{.size = light_buffer_size});
+	}
+
+	void prepare_draws()
+	{
+		opaque.prepare();
+		transparent.prepare();
+	}
 
 	struct BasePushConstants
 	{
@@ -518,33 +863,62 @@ struct SceneContext
 	{
 		ev2::GfxPipelineID depth_pipe = ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_depth.yaml");
 
-		char buf[100];
-		for (size_t i = 0; i < lights.size(); ++i) {
-			snprintf(buf, sizeof(buf), "light_%d_shadow", (int)i);
-			ev2::GfxPassInfo info = {
-				.target = shadow_target,
-				.view = light_views[i],
+		ev2::GfxPassInfo info = {
+			.target = shadow_target,
+			.view = {},
 
-				// TODO: This will obviously not work for multiple lights
-				.viewport = ev2::WHOLE_IMAGE,
-				.scissor = ev2::WHOLE_IMAGE,
+			.viewport = ev2::WHOLE_IMAGE,
+			.scissor = ev2::WHOLE_IMAGE,
 
-				.clear_color = false,
-				// TODO: This will obviously not work for multiple lights
-				.clear_depth = true,
+			.clear_color = false,
+			.clear_depth = true,
 
-				.name = buf,
-			};
+			.depth_clear_value = 0.f,
 
-			ev2::PassID pass = ev2::begin_gfx_pass(ctx, &info);
-			record_draws(pass, depth_pipe);
-			ev2::end_pass(ctx, pass);
+			.name = "shadow_pass",
+		};
+
+		struct ShadowPushConstants {
+			BasePushConstants base;
+			VkDeviceAddress shadow_views;
+			uint32_t index;
+		} pc;
+
+		ev2::PassID pass = ev2::begin_gfx_pass(ctx, &info);
+		ev2::cmd_use_buffer(pass, light_buffer, ev2::USAGE_STORAGE_READ_GRAPHICS);
+		ev2::cmd_push_constant(pass, depth_pipe, offsetof(decltype(pc), shadow_views),
+			sizeof(pc.shadow_views), &light_hdr.shadows);
+
+		for (uint32_t i = 0; i < shadow_views.size(); ++i) {
+			ev2::cmd_push_constant(pass, depth_pipe, offsetof(decltype(pc), index),
+				sizeof(pc.index), &i);
+
+			const ShadowViewGPU &view = shadow_views[i];
+
+			float x = (float)shadow_res * view.uv_offset.x;
+			float y = (float)shadow_res * view.uv_offset.y;
+			float w = (float)shadow_res * view.uv_scale.x;
+			float h = (float)shadow_res * view.uv_scale.y;
+
+			ev2::cmd_custom(pass, [x,y,w,h](VkCommandBuffer cmds) {
+				VkViewport view{
+					.x = x,
+					.y = y + h,
+					.width = w,
+					.height = -h,
+					.minDepth = 0,
+					.maxDepth = 1,
+				};
+				vkCmdSetViewport(cmds, 0, 1, &view); 
+			});
+			opaque.record_draws(pass, depth_pipe);
 		}
+		ev2::end_pass(ctx, pass);
 	}
 
 	void render(ev2::RenderTargetID target, ev2::ViewID view)
 	{
-		if (!instance_buffer.is_valid() || !light_buffer.is_valid()) {
+		if (!opaque.ready() || !transparent.ready() || !light_buffer.is_valid()) {
 			log_error("SceneContext::render called without prior prepare_draws");
 			return;
 		}
@@ -557,7 +931,11 @@ struct SceneContext
 		//---------------------------------------------------------------------------
 		// forward shading
 
-		ev2::GfxPipelineID fwd_pipe = ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_forward.yaml");
+		ev2::GfxPipelineID opaque_fwd =
+			ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_forward.yaml");
+		ev2::GfxPipelineID trans_fwd =
+			ev2::load_graphics_pipeline(ctx, "core://pipeline/mesh3d_forward_transparent.yaml");
+
 		ev2::GfxPassInfo pass_info = {
 			.target = target,
 			.view = view,
@@ -572,7 +950,7 @@ struct SceneContext
 			.base = {},
 			.lights = ev2::get_buffer_device_address(ctx, light_buffer)
 		};
-		ev2::cmd_push_constant(pass, fwd_pipe,
+		ev2::cmd_push_constant(pass, opaque_fwd,
 			offsetof(ForwardShadingPushConstants, lights), 
 			sizeof(ForwardShadingPushConstants::lights), 
 			&pc.lights
@@ -581,7 +959,8 @@ struct SceneContext
 		ev2::cmd_use_image(pass, 
 			ev2::get_render_target_depth_image(shadow_target), ev2::USAGE_SAMPLED_GRAPHICS);
 
-		record_draws(pass, fwd_pipe);
+		opaque.record_draws(pass, opaque_fwd);
+		transparent.record_draws(pass, trans_fwd);
 		ev2::end_pass(ctx, pass); 
 	}
 };
@@ -602,6 +981,8 @@ struct MeshViewer
 	std::vector<ev2::TransformID> transforms;
 	std::vector<glm::quat> ang_vel;
 
+	LightID sun;
+
 	int instance_count = 1024;
 	int ico_subdivs = 1;
 	float sigma_scale = 0.1f;
@@ -611,6 +992,7 @@ struct MeshViewer
 	float azimuth_deg = 0.0f;
 	uint32_t sun_color = 0xFFFFFFFF;
 	float sun_intensity = 1.f;
+	bool sun_moves = true;
 
 	std::vector<std::string> mesh_paths;
 	const char *selected_mesh = nullptr;
@@ -809,10 +1191,17 @@ glm::mat3 random_frame()
 void MeshViewer::generate_single_object(const ev2::ModelID model)
 {
 	const float r = ev2::get_model_radius(ctx, model);
-	scene->clear_draws();
+	scene->clear();
 	glm::mat4 T = glm::mat4(10.f/r);
 	ev2::update_transform(ctx, single_transform, glm::value_ptr(T));
 	scene->add_model(model, single_transform);
+
+	sun = scene->add_light(ev2::DirLight{
+		.dir = {0,0,1},
+		.color = 0xFFFFFFFF,
+		.intensity = 1.f,
+		.width = 10.f,
+	}, ev2::TRANSFORM_IDENTITY, true);
 	scene->prepare_draws();
 }
 
@@ -825,7 +1214,7 @@ void MeshViewer::generate_random_objects(const ev2::ModelID model, int count)
 
 	const float r = ev2::get_model_radius(ctx, model);
 
-	scene->clear_draws();
+	scene->clear();
 	ang_vel.resize(count, glm::quat(1.f,0,0,0));
 	transforms.resize(count);
 	for (int i = 0; i < count; ++i) {
@@ -838,6 +1227,7 @@ void MeshViewer::generate_random_objects(const ev2::ModelID model, int count)
 
 		transforms[i] = ev2::create_transform(ctx, glm::value_ptr(M));
 		scene->add_model(model, transforms[i]);
+
 	}
 	scene->prepare_draws();
 }
@@ -922,6 +1312,8 @@ int MeshViewer::update()
 		generate_single_object(model);
 	}
 
+	ImGui::Checkbox("Sun moves", &sun_moves);
+
 	ImGui::End();
 
 	for (size_t idx = 0; idx < transforms.size(); ++idx) {
@@ -936,27 +1328,24 @@ int MeshViewer::update()
 
 		ang_vel[idx] = glm::slerp(glm::quat(1.f,0.f,0.f,0.f), q, 0.99f);
 	}
-
-	scene->clear_lights();
-
-	double az = PIf * azimuth_deg / 180.f + 0.05*ev2::get_current_time(ctx);
+	
+	double az = PIf * azimuth_deg / 180.f + 0.05*ev2::get_current_time(ctx) * (float)sun_moves;
 	double zn = PIf * zenith_deg / 180.f;
 
-	DirectionalShadowLight sun = {
-		.pos = 10.f * glm::vec3(cosf(zn)*glm::vec2(cosf(az), sinf(az)), sinf(zn)),
+	scene->update_light(sun, ev2::DirLight{
+		.dir = {
+			-cosf(zn) * cosf(az), 
+			-cosf(zn) * sinf(az), 
+			-sinf(zn)
+		},
 		.color = sun_color,
 		.intensity = sun_intensity,
-		.near = 1.f,
-		.far = 30.f,
-		.r = 10.5f
-	};
+		.width = 10.f,
+	});
 
-	sun.dir = -glm::normalize(sun.pos),
+	glm::ivec2 res = main_viewport->get_size();
 
-	scene->add_light(sun);
-
-	scene->prepare_lights();
-
+	scene->prepare_lights(main_camera->view(), main_camera->proj(res));
 	render();
 
 	return ev2::SUCCESS;

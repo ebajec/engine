@@ -8,6 +8,9 @@ namespace ev2 {
 struct Model
 {
 	std::vector<ModelDraw> draws;
+	std::vector<ev2::DirLight> dir_lights;
+	std::vector<ev2::LocalLight> loc_lights;
+
 	std::vector<ev2::MeshID> meshes;
 	std::vector<ev2::ImageID> images;
 	std::vector<ev2::ImageAssetID> image_assets;

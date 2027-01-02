@@ -6,6 +6,8 @@
 
 #include <cfloat>
 #include <glm/gtc/packing.hpp>
+#include <glm/packing.hpp>
+#include <glm/exponential.hpp>
 
 #include <cassert>
 #include <numeric>
@@ -339,6 +341,11 @@ struct GeomKeyHash {
         }
 };
 
+static ev2::AlphaMode cgltf_to_ev2_alpha_mode(cgltf_alpha_mode mode)
+{
+	return (ev2::AlphaMode)mode;
+}
+
 struct ModelLoadContext
 {
 	ev2::GfxContext *gfx;
@@ -482,25 +489,40 @@ struct ModelLoadContext
 	{
 		ev2::MaterialInfo info{};
 
-		auto it = material_map.find(prim->material);
+		const cgltf_material *mat = prim->material;
+
+		if (!mat)
+			return {};
+
+		auto it = material_map.find(mat);
 		
 		if (it != material_map.end())
 			return it->second;
 
-		const cgltf_pbr_metallic_roughness &pbr = prim->material->pbr_metallic_roughness; 
-		if (prim->material->has_pbr_metallic_roughness) {
-			memcpy(info.base_color_factor, pbr.base_color_factor, sizeof(info.base_color_factor));
+		info.alpha_mode = cgltf_to_ev2_alpha_mode(mat->alpha_mode);
 
+		info.normal_tex = load_texture(mat->normal_texture.texture); 
+
+		memcpy(info.emissive_factor, mat->emissive_factor, sizeof(info.emissive_factor));
+		info.emissive_tex = load_texture(mat->emissive_texture.texture);
+
+		if (mat->has_emissive_strength) {
+			for (float &x : info.emissive_factor)
+				x *= mat->emissive_strength.emissive_strength;
+		}
+
+		const cgltf_pbr_metallic_roughness &pbr = mat->pbr_metallic_roughness; 
+		if (mat->has_pbr_metallic_roughness) {
+			memcpy(info.base_color_factor, pbr.base_color_factor, sizeof(info.base_color_factor));
 			info.base_color_tex = load_texture(pbr.base_color_texture.texture); 
 			info.metallic_roughness_tex = load_texture(pbr.metallic_roughness_texture.texture); 
-			info.normal_tex = load_texture(prim->material->normal_texture.texture); 
 			info.metallic_factor = pbr.metallic_factor;
 			info.roughness_factor = pbr.roughness_factor;
 		}
 
 		ev2::MaterialID material = ev2::create_material(gfx, &info); 
 
-		material_map.emplace(prim->material, material);
+		material_map.emplace(mat, material);
 		model->materials.push_back(material);
 
 		return material;
@@ -554,6 +576,48 @@ struct ModelLoadContext
 			result = load_mesh(node->mesh, transform, M);
 			if (result != ev2::SUCCESS)
 				return result;
+		}
+
+		if (node->light) {
+			cgltf_light &light = *node->light;
+
+			glm::vec4 rgba = {light.color[0], light.color[1], light.color[2], 1.f};
+			glm::vec3 dir = -glm::normalize(glm::vec3(M[2]));
+			glm::vec3 pos = glm::vec3(M[3]);
+
+			switch (light.type) {
+				case cgltf_light_type_directional:
+					model->dir_lights.emplace_back(ev2::DirLight{
+						.dir = {dir[0], dir[1], dir[2]},
+						.color = glm::packUnorm4x8(rgba),
+						.intensity = light.intensity,
+						.width = light.range,
+					});
+					break;
+				case cgltf_light_type_point:
+					model->loc_lights.emplace_back(ev2::LocalLight{
+						.pos = {pos[0], pos[1], pos[2]},
+						.dir = {dir[0], dir[1], dir[2]},
+						.color = glm::packUnorm4x8(rgba),
+						.intensity = light.intensity,
+						.radius = light.range,
+					});
+					break;
+				case cgltf_light_type_spot:
+					model->loc_lights.emplace_back(ev2::LocalLight{
+						.pos = {pos[0], pos[1], pos[2]},
+						.dir = {dir[0], dir[1], dir[2]},
+						.color = glm::packUnorm4x8(rgba),
+						.cone = cosf(light.spot_outer_cone_angle),
+						.intensity = light.intensity,
+						.radius = light.range,
+					});
+					break;
+				case cgltf_light_type_invalid:
+				case cgltf_light_type_max_enum:
+				default:
+					break;
+			}
 		}
 
 		for (size_t i = 0; i < node->children_count && result == ev2::SUCCESS; ++i) {
@@ -736,6 +800,24 @@ void get_model_draws(GfxContext *ctx, ModelID id, const ModelDraw **out, uint32_
 		*out = model->draws.data();
 	if (count)
 		*count = (uint32_t)model->draws.size();
+}
+
+void get_model_dir_lights(GfxContext *ctx, ModelID id, const DirLight **out, uint32_t *count)
+{
+	Model *model = ctx->get_model(id);
+	if (out)
+		*out = model->dir_lights.data();
+	if (count)
+		*count = (uint32_t)model->dir_lights.size();
+}
+
+void get_model_loc_lights(GfxContext *ctx, ModelID id, const LocalLight **out, uint32_t *count)
+{
+	Model *model = ctx->get_model(id);
+	if (out)
+		*out = model->loc_lights.data();
+	if (count)
+		*count = (uint32_t)model->loc_lights.size();
 }
 
 float get_model_radius(GfxContext *ctx, ModelID id)
